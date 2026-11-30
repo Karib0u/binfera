@@ -16,8 +16,10 @@
 #include <mutex>
 #include <stdexcept>
 #include <limits>
+#include <list>
 #include <set>
 #include <map>
+#include <tuple>
 #include <vector>
 #include <zlib.h>
 
@@ -370,17 +372,6 @@ std::string hexAddress(uint64_t address) {
   std::snprintf(text, sizeof(text), "%08llx", static_cast<unsigned long long>(address));
   return text;
 }
-/// The engine's own default name for a global it had no symbol for, e.g. `uRam0000000140004098`.
-/// mapGlobals stores these in the global scope, where they would otherwise outlive the request.
-bool placeholderName(const std::string &name) {
-  size_t i = 0;
-  while (i < 8 && i < name.size() && std::isalpha(static_cast<unsigned char>(name[i])) && name.compare(i, 3, "Ram") != 0) ++i;
-  // The address prints with two hex digits per address byte: 16 in x86-64, 8 in x86-32.
-  if (name.compare(i, 3, "Ram") != 0 || (name.size() != i + 3 + 16 && name.size() != i + 3 + 8)) return false;
-  for (size_t k = i + 3; k < name.size(); ++k)
-    if (!((name[k] >= '0' && name[k] <= '9') || (name[k] >= 'a' && name[k] <= 'f'))) return false;
-  return true;
-}
 std::string labelFromText(const std::string &text) {
   size_t end = text.size();
   while (end && (text[end - 1] == '\n' || text[end - 1] == '\r' || text[end - 1] == '\t')) --end;
@@ -532,14 +523,19 @@ public:
 class WrapperFlow : public PcodeEmit {
 public:
   unsigned flows = 0;
+  OpCode opcode = CPUI_COPY;
+  bool userop = false;
   bool direct = false;
   Address target;
   void dump(const Address &, OpCode op, VarnodeData *, VarnodeData *inputs, int4 count) override {
+    userop |= op == CPUI_CALLOTHER;
     if (op == CPUI_BRANCH || op == CPUI_CBRANCH || op == CPUI_BRANCHIND ||
         op == CPUI_CALL || op == CPUI_CALLIND || op == CPUI_RETURN) {
       ++flows;
-      if (op == CPUI_BRANCH && count == 1 && inputs[0].space->getType() == IPTR_PROCESSOR) {
-        direct = true;
+      opcode = op;
+      if ((op == CPUI_BRANCH || op == CPUI_CALL) && count == 1 &&
+          inputs[0].space->getType() == IPTR_PROCESSOR) {
+        direct = op == CPUI_BRANCH;
         target = Address(inputs[0].space, inputs[0].offset);
       }
     }
@@ -1124,9 +1120,151 @@ public:
   PrintLanguage *buildLanguage(Architecture *arch) override { return new StringPrintC(arch); }
 };
 StringPrintCapability string_print_capability;
+
+// Keep request symbols alive for the caller's p-code while hiding them from a
+// callee's lookups. Each inferred body gets its own set of generated globals.
+class GlobalScope : public ScopeInternal {
+  std::set<Symbol *> transient, hidden;
+
+  bool visible(const SymbolEntry &entry) const {
+    return !hidden.count(entry.getSymbol());
+  }
+  template<class Score>
+  SymbolEntry *findVisible(const Address &addr, const Address &usepoint, Score score) const {
+    auto *map = maptable[addr.getSpace()->getIndex()];
+    if (!map) return nullptr;
+    auto [first, end] = map->find(addr.getOffset());
+    SymbolEntry *best = nullptr;
+    int64_t rank = std::numeric_limits<int64_t>::max();
+    while (first != end) {
+      auto &entry = *--end;
+      if (!visible(entry) || !entry.inUse(usepoint)) continue;
+      const auto candidate = score(entry);
+      if (candidate < rank) {
+        rank = candidate;
+        best = &entry;
+        if (!rank) break;
+      }
+    }
+    return best;
+  }
+
+public:
+  explicit GlobalScope(Architecture *arch) : ScopeInternal(0, "", arch) {}
+  bool capture_globals = false;
+  std::set<uint64_t> *function_lookups = nullptr;
+  struct Capture {
+    GlobalScope &scope;
+    explicit Capture(GlobalScope &scope) : scope(scope) { scope.capture_globals = true; }
+    ~Capture() { scope.capture_globals = false; }
+  };
+
+  SymbolEntry *addSymbol(const std::string &name, Datatype *type, const Address &addr,
+                         const Address &usepoint) override {
+    auto *entry = ScopeInternal::addSymbol(name, type, addr, usepoint);
+    if (capture_globals) transient.insert(entry->getSymbol());
+    return entry;
+  }
+  void removeSymbol(Symbol *symbol) override {
+    transient.erase(symbol);
+    ScopeInternal::removeSymbol(symbol);
+  }
+  bool isTransient(Symbol *symbol) const { return transient.count(symbol); }
+  void dropTransient() {
+    while (!transient.empty()) removeSymbol(*transient.begin());
+  }
+  struct Scratch {
+    GlobalScope &scope;
+    std::set<Symbol *> saved;
+    bool active;
+    explicit Scratch(GlobalScope &scope, bool active) : scope(scope), active(active) {
+      if (!active) return;
+      saved.swap(scope.transient);
+      for (auto *symbol : saved) {
+        scope.hidden.insert(symbol);
+        scope.nametree.erase(symbol);
+      }
+    }
+    ~Scratch() {
+      if (!active) return;
+      scope.dropTransient();
+      for (auto *symbol : saved) {
+        scope.nametree.insert(symbol);
+        scope.hidden.erase(symbol);
+      }
+      saved.swap(scope.transient);
+    }
+  };
+  Funcdata *findFunction(const Address &addr) const override {
+    auto *fd = ScopeInternal::findFunction(addr);
+    if (fd && function_lookups) function_lookups->insert(addr.getOffset());
+    return fd;
+  }
+  SymbolEntry *findAddr(const Address &addr, const Address &usepoint) const override {
+    auto *entry = ScopeInternal::findAddr(addr, usepoint);
+    if (!entry || visible(*entry)) return entry;
+    return findVisible(addr, usepoint, [&](const SymbolEntry &candidate) {
+      return candidate.getAddr() == addr ? 0 : std::numeric_limits<int64_t>::max();
+    });
+  }
+  SymbolEntry *findContainer(const Address &addr, int4 size, const Address &usepoint) const override {
+    auto *entry = ScopeInternal::findContainer(addr, size, usepoint);
+    if (!entry || visible(*entry)) return entry;
+    return findVisible(addr, usepoint, [&](const SymbolEntry &candidate) {
+      return candidate.getLast() >= addr.getOffset() + size - 1 ?
+        candidate.getSize() - size : std::numeric_limits<int64_t>::max();
+    });
+  }
+  SymbolEntry *findClosestFit(const Address &addr, int4 size, const Address &usepoint) const override {
+    auto *entry = ScopeInternal::findClosestFit(addr, size, usepoint);
+    if (!entry || visible(*entry)) return entry;
+    return findVisible(addr, usepoint, [size](const SymbolEntry &candidate) -> int64_t {
+      const auto difference = candidate.getSize() - size;
+      if (difference >= 0) return difference;
+      return difference > -10000 ? int64_t(std::numeric_limits<int4>::max()) - difference :
+        std::numeric_limits<int64_t>::max();
+    });
+  }
+  SymbolEntry *findOverlap(const Address &addr, int4 size) const override {
+    auto *entry = ScopeInternal::findOverlap(addr, size);
+    if (!entry || visible(*entry)) return entry;
+    auto *map = maptable[addr.getSpace()->getIndex()];
+    const auto last = addr.getOffset() + size - 1;
+    for (auto it = map->find_overlap(addr.getOffset(), last); it != map->end(); ++it) {
+      auto &candidate = *it;
+      if (candidate.getAddr().getOffset() > last) break;
+      if (visible(candidate) && candidate.getLast() >= addr.getOffset()) return &candidate;
+    }
+    return nullptr;
+  }
+  ExternRefSymbol *findExternalRef(const Address &addr) const override {
+    if (hidden.empty()) return ScopeInternal::findExternalRef(addr);
+    auto *map = maptable[addr.getSpace()->getIndex()];
+    if (!map) return nullptr;
+    auto [it, end] = map->find(addr.getOffset());
+    for (; it != end; ++it) {
+      auto &entry = *it;
+      if (entry.getAddr() == addr && visible(entry))
+        return dynamic_cast<ExternRefSymbol *>(entry.getSymbol());
+    }
+    return nullptr;
+  }
+  LabSymbol *findCodeLabel(const Address &addr) const override {
+    if (hidden.empty()) return ScopeInternal::findCodeLabel(addr);
+    auto *entry = findAddr(addr, addr);
+    return entry ? dynamic_cast<LabSymbol *>(entry->getSymbol()) : nullptr;
+  }
+};
+
 class ArchitectureX86 : public SleighArchitecture {
   const Spec &spec;
 protected:
+  Scope *buildDatabase(DocumentStorage &) override {
+    symboltab = new Database(this, true);
+    auto *scope = new GlobalScope(this);
+    symboltab->attachScope(scope, nullptr);
+    return scope;
+  }
   void buildLoader(DocumentStorage &) override { loader = new Image(spec); }
   void buildTypegrp(DocumentStorage &) override { types = new TypeFactoryPack(this, spec); }
   void buildStringManager(DocumentStorage &) override { stringManager = new SliceStringManager(this); }
@@ -1168,6 +1306,7 @@ public:
   ~ArchitectureX86() override { delete translate; translate = nullptr; }
   std::string getDescription() const override { return spec.description; }
   Image &image() { return *static_cast<Image *>(loader); }
+  GlobalScope &globals() { return *static_cast<GlobalScope *>(symboltab->getGlobalScope()); }
   const Spec &language() const { return spec; }
 };
 #include "emulator.inc"
@@ -1273,7 +1412,7 @@ bool binfera_forwarded_return(Funcdata &fd, const PcodeOp &ret, int slot) {
 }
 void binfera_check() {
   if (!budget.active) return;
-  if (budget.remaining-- == 0) { budget.exhausted = true; budget.reason = "native work limit exceeded"; throw BudgetExceeded(budget.reason); }
+  charge(1);
   // Reading the clock crosses into the host runtime on WebAssembly. Keep exact
   // work accounting, but poll elapsed time on the first and every 64th checkpoint.
   if ((budget.clock_checks++ & 63u) == 0 && std::chrono::steady_clock::now() >= budget.deadline) {
@@ -1307,6 +1446,37 @@ struct AccessIndirect {
   friend typename Tag::type access_indirect_overrides(Tag) { return Member; }
 };
 template struct AccessIndirect<IndirectOverrideTag, &Override::indirectover>;
+struct AnalysisOverridesTag {
+  using type = std::tuple<std::map<Address, FuncProto *> Override::*,
+                          std::vector<Address> Override::*, std::map<Address, uint4> Override::*>;
+};
+AnalysisOverridesTag::type access_analysis_overrides(AnalysisOverridesTag);
+template <std::map<Address, FuncProto *> Override::*Prototypes,
+          std::vector<Address> Override::*Jumps, std::map<Address, uint4> Override::*Flow>
+struct AccessAnalysisOverrides {
+  friend AnalysisOverridesTag::type access_analysis_overrides(AnalysisOverridesTag) {
+    return {Prototypes, Jumps, Flow};
+  }
+};
+template struct AccessAnalysisOverrides<&Override::protoover, &Override::multistagejump, &Override::flowoverride>;
+struct ReturnConsumptionTag {
+  using type = int4 FuncProto::*;
+};
+ReturnConsumptionTag::type access_return_consumption(ReturnConsumptionTag);
+template <ReturnConsumptionTag::type Member>
+struct AccessReturnConsumption {
+  friend ReturnConsumptionTag::type access_return_consumption(ReturnConsumptionTag) { return Member; }
+};
+template struct AccessReturnConsumption<&FuncProto::returnBytesConsumed>;
+struct FuncdataStateTag {
+  using type = std::pair<uint4 Funcdata::*, int4 Funcdata::*>;
+};
+FuncdataStateTag::type access_funcdata_state(FuncdataStateTag);
+template <uint4 Funcdata::*Flags, int4 Funcdata::*Size>
+struct AccessFuncdataState {
+  friend FuncdataStateTag::type access_funcdata_state(FuncdataStateTag) { return {Flags, Size}; }
+};
+template struct AccessFuncdataState<&Funcdata::flags, &Funcdata::size>;
 // The same route to a prototype's parameter store, so Go parameters can be given the storage the
 // Go ABI assigns rather than the one the compiler specification's model would compute.
 struct ProtoStoreTag {
@@ -1557,8 +1727,11 @@ public:
             supplied_entries.count(flow.target.getOffset()) &&
             arch.image().executable(flow.target.getOffset()))
         {
-          fd->getOverride().insertFlowOverride(Address(arch.getDefaultCodeSpace(), current), Override::CALL_RETURN);
-          invalidateInferred();
+          const Address site(arch.getDefaultCodeSpace(), current);
+          if (fd->getOverride().getFlowOverride(site) == Override::NONE) {
+            fd->getOverride().insertFlowOverride(site, Override::CALL_RETURN);
+            wrapper_site = site;
+          }
         }
         return;
       }
@@ -1567,22 +1740,26 @@ public:
     }
   }
   // Callee prototype inference. Locks never outlive one function's analysis.
-  // Only context-independent scalar leaves can be cached across requests;
-  // other results may depend on the requesting function's data symbols and types.
-  // A cache hit charges the work the original computation took. set_signature
-  // and the other mutators invalidate cached facts.
+  // Each inferred body sees supplied globals and its own generated symbols.
+  // Lookups of active ancestors can still observe an in-flight prototype or
+  // affect cycle detection, so results with those dependencies are local.
   // Local safety policy: at most 16 direct callees per request, 16 analyzed
   // functions below each, and four call levels.
   std::map<uint64_t, ProtoModel *> function_models;
-  struct Inferred {
+  using InferenceKey = std::tuple<uint64_t, unsigned, bool>;
+  struct InferenceWork {
+    uint64_t cost = 0;
+    std::set<uint64_t> dependencies;
+  };
+  struct Inferred : InferenceWork {
     bool usable = false;
     bool output_known = true;
+    bool type_recovery_gap = false;
     PrototypePieces pieces;
-    uint64_t cost = 0;
     unsigned size = 0;
-    bool context_independent = false;
   };
-  std::map<std::pair<uint64_t, unsigned>, Inferred> inferred_cache;
+  std::map<InferenceKey, Inferred> inferred_cache;
+  std::list<Inferred> local_inferences;
   uint32_t analysis_passes = 0;
   uint32_t inference_cache_hits = 0;
   uint32_t inference_cache_misses = 0;
@@ -1596,6 +1773,8 @@ public:
   // Indirect call overrides inserted on purpose (add_tail_call). Every other one was recorded by the
   // analysis of a request, and is removed when the request ends.
   std::map<uint64_t, std::set<uint64_t>> explicit_indirect;
+  std::set<std::pair<uint64_t, uint64_t>> explicit_callsite_prototypes;
+  Address wrapper_site;
   /// A parameter the argument-naming pass renamed on a function whose prototype is locked (a library
   /// function with an archive prototype). Its symbol outlives the request, so the new name and its
   /// name lock would show in every later request that calls the function; they are undone when the
@@ -1623,16 +1802,33 @@ public:
     }
     renamed_parameters.clear();
   }
-  void dropDeindirected(Funcdata *fd) {
-    // Ghidra keeps these across analysis restarts, but inferred overrides must
-    // not outlive the request that resolved them.
+  void dropAnalysisOverrides(Funcdata *fd) {
+    // Ghidra keeps these across analysis restarts. Only supplied overrides
+    // should survive the end of a function's analysis.
     auto &table = fd->getOverride().*access_indirect_overrides(IndirectOverrideTag{});
-    if (table.empty()) return;
-    const auto keep = explicit_indirect.find(fd->getAddress().getOffset());
+    const auto address = fd->getAddress().getOffset();
+    const auto keep = explicit_indirect.find(address);
     for (auto it = table.begin(); it != table.end();) {
       if (keep != explicit_indirect.end() && keep->second.count(it->first.getOffset())) ++it;
       else it = table.erase(it);
     }
+    const auto [prototypes, jumps, flow] = access_analysis_overrides(AnalysisOverridesTag{});
+    auto &overrides = fd->getOverride();
+    (overrides.*jumps).clear();
+    for (auto it = (overrides.*prototypes).begin(); it != (overrides.*prototypes).end();) {
+      if (explicit_callsite_prototypes.count({address, it->first.getOffset()})) {
+        ++it;
+      } else {
+        delete it->second;
+        it = (overrides.*prototypes).erase(it);
+      }
+    }
+  }
+  void dropRequestedWrapper(Funcdata *selected) {
+    if (wrapper_site.isInvalid()) return;
+    auto flow = std::get<2>(access_analysis_overrides(AnalysisOverridesTag{}));
+    (selected->getOverride().*flow).erase(wrapper_site);
+    wrapper_site = Address();
   }
   std::map<uint64_t, std::pair<uint32_t, uint32_t>> go_stack_functions;
   std::set<uint64_t> supplied_prototypes;
@@ -1653,54 +1849,40 @@ public:
   }
   /// Inferences that ran out of work, with the work they had left. With no more than that left,
   /// one runs out again: fail at once rather than redo minutes of analysis for every caller.
-  std::map<std::pair<uint64_t, unsigned>, uint64_t> exhausted_cache;
+  std::map<InferenceKey, InferenceWork> exhausted_cache;
   std::set<uint64_t> in_progress;
-  std::set<Funcdata *> touched;
-  std::vector<Funcdata *> applied;
+  // clearAnalysis removes p-code and warnings but preserves some inferred
+  // prototype properties and function flags, including type-recovery exhaustion.
+  struct AnalysisState {
+    Funcdata *fd;
+    FuncProto &proto;
+    FuncProto saved;
+    int4 return_consumption;
+    uint4 flags;
+    int4 size;
+    explicit AnalysisState(Funcdata *fd)
+        : fd(fd), proto(fd->getFuncProto()), return_consumption(proto.getReturnBytesConsumed()),
+          flags(fd->*access_funcdata_state(FuncdataStateTag{}).first), size(fd->getSize()) {
+      saved.copy(proto);
+    }
+    void restore() {
+      proto.copy(saved);
+      proto.*access_return_consumption(ReturnConsumptionTag{}) = return_consumption;
+      const auto [flags_member, size_member] = access_funcdata_state(FuncdataStateTag{});
+      fd->*flags_member = flags;
+      fd->*size_member = size;
+    }
+    ~AnalysisState() { restore(); }
+  };
+  std::vector<std::unique_ptr<AnalysisState>> applied;
   uint32_t inference_max_instructions = 0;
   uint32_t print_work_limit = 0;
-  void invalidateInferred(const char *reason = "explicit facts", uint64_t target = 0) {
+  void invalidateInferred(const char *reason = "explicit facts") {
     ++inference_cache_invalidations;
     ++inference_invalidation_reasons[reason];
-    if (!target) {
-      inference_cache_evictions += uint32_t(inferred_cache.size());
-      inferred_cache.clear();
-    } else {
-      for (auto it = inferred_cache.begin(); it != inferred_cache.end();) {
-        if (!it->second.context_independent || it->first.first == target) {
-          ++inference_cache_evictions;
-          it = inferred_cache.erase(it);
-        } else ++it;
-      }
-    }
-    // Failed inferences do not retain complete dependency information.
+    inference_cache_evictions += uint32_t(inferred_cache.size());
+    inferred_cache.clear();
     exhausted_cache.clear();
-  }
-  /// Start a request from the facts that hold for any request. A callee's inferred prototype is
-  /// computed while the requesting function's own state is in place (the data symbols its first
-  /// pass found, the types it created), so a result that is not context independent can come out
-  /// differently in another request; keeping it would make the output depend on request order.
-  /// Scalar leaf results, which cannot observe another function's state, stay cached.
-  void dropRequestLocalInferences() {
-    const auto before = inferred_cache.size();
-    for (auto it = inferred_cache.begin(); it != inferred_cache.end();) {
-      if (!it->second.context_independent) it = inferred_cache.erase(it);
-      else ++it;
-    }
-    const auto removed = before - inferred_cache.size();
-    if (removed || !exhausted_cache.empty()) {
-      ++inference_cache_invalidations;
-      ++inference_invalidation_reasons["request context"];
-      inference_cache_evictions += uint32_t(removed);
-    }
-    // These record how much work an inference had left when it ran out, in the context it ran in.
-    exhausted_cache.clear();
-  }
-  void invalidateTemporary(uint64_t target, const char *reason) {
-    // Keep the existing full reset for ABI-sensitive Go, Rust and x86 cases.
-    const bool local = spec.sla == sla_x64_bytes && spec.windows &&
-      !spec.go_pack && !rust_fixups && !counted_strings;
-    invalidateInferred(reason, local ? target : 0);
   }
   // Data symbols added for the current request; dropped when it ends, so output is
   // a function of the image and the request, never of request order.
@@ -1719,7 +1901,8 @@ public:
   /// which leaves that analysis stale: the caller analyzes again.
   bool addDataSymbols(Funcdata *fd) {
     auto &image = arch.image();
-    auto *scope = arch.symboltab->getGlobalScope();
+    auto *scope = &arch.globals();
+    GlobalScope::Capture capture(*scope);
     auto *space = arch.getDefaultCodeSpace();
     std::map<uint64_t, DataReference> refs;
     const auto data = [&](uint64_t address, bool byte_pointer = false) {
@@ -1782,7 +1965,7 @@ public:
         for (int guard = 0; guard < 8; ++guard) {
           auto *found = scope->queryContainer(Address(space, at), 1, Address());
           if (!found) return false;
-                  if (!replace || !(found->getSymbol()->isNameUndefined() || placeholderName(found->getSymbol()->getName()))) return true;
+          if (!replace || !scope->isTransient(found->getSymbol())) return true;
           scope->removeSymbol(found->getSymbol());
           removed = true;
         }
@@ -1841,19 +2024,9 @@ public:
     return added || removed;
   }
   void dropDataSymbols() {
-    auto *scope = arch.symboltab->getGlobalScope();
-    for (auto *symbol : data_symbols) scope->removeSymbol(symbol);
     symbols -= std::min(symbols, data_symbols.size());
     data_symbols.clear();
-    // Placeholder globals made while analyzing this request would otherwise leak into the
-    // next one (named by whichever type was seen first), so output would depend on order.
-    std::vector<Symbol *> placeholders;
-    for (auto it = scope->begin(); it != scope->end(); ++it) {
-      Symbol *symbol = (*it)->getSymbol();
-      if (placeholderName(symbol->getName()) && placeholders.end() == std::find(placeholders.begin(), placeholders.end(), symbol))
-        placeholders.push_back(symbol);
-    }
-    for (auto *symbol : placeholders) scope->removeSymbol(symbol);
+    arch.globals().dropTransient();
   }
   std::set<uint64_t> directTargets(Funcdata *caller) {
     std::set<uint64_t> targets;
@@ -1965,6 +2138,7 @@ public:
     return fd;
   }
   int4 analyze(Funcdata *fd) {
+    GlobalScope::Capture capture(arch.globals());
     auto &translator = *static_cast<const ImageSleigh *>(arch.translate);
     translator.syscall_targets.clear();
     translator.syscall_sites.clear();
@@ -1988,7 +2162,11 @@ public:
     }
     struct ResetProbe {
       const ImageSleigh &translator;
-      ~ResetProbe() { translator.probe_syscalls = false; translator.syscall_targets.clear(); }
+      ~ResetProbe() {
+        translator.probe_syscalls = false;
+        translator.syscall_targets.clear();
+        translator.syscall_sites.clear();
+      }
     } reset{translator};
     int4 status = analyzePass(fd);
     translator.probe_syscalls = false;
@@ -2025,6 +2203,7 @@ public:
       // half-run, and the next request can walk off the stale state into a null action
       // (seen after a deadline during jump table recovery). Derive a fresh tree.
       arch.allacts.resetDefaults();
+      if (budget.active && budget.exhausted) throw BudgetExceeded(budget.reason);
       throw;
     }
     // Some engine paths swallow the checkpoint exception (jump table recovery runs nested
@@ -2035,6 +2214,7 @@ public:
   void apply(uint64_t target, const Inferred &entry, Funcdata *caller) {
     auto *fd = arch.symboltab->getGlobalScope()->queryFunction(Address(arch.getDefaultCodeSpace(), target));
     auto &proto = fd->getFuncProto();
+    applied.push_back(std::make_unique<AnalysisState>(fd));
     proto.setPieces(entry.pieces);
     proto.setInputLock(true);
     proto.setOutputLock(entry.output_known);
@@ -2057,169 +2237,183 @@ public:
       if (used || proto.hasEffect(result.getAddr(), result.size) != EffectRecord::killedbycall)
         proto.setOutputLock(false);
     }
-    applied.push_back(fd);
   }
-  /// Drop every inferred lock and the analysis state of the callees a request analyzed, but
-  /// keep \p selected's own analysis.
-  void releaseCallees(Funcdata *selected) {
-    for (auto *fd : applied) unlockOne(fd);
-    applied.clear();
-    in_progress.clear();
-    touched.erase(selected);
-    for (auto *fd : touched) {
-      arch.clearAnalysis(fd);
-      dropDeindirected(fd);
-      fd->getFuncProto().clearUnlockedInput();
-      fd->getFuncProto().clearUnlockedOutput();
-      resetGoStack(fd);
+  void releaseApplied(size_t mark) {
+    while (applied.size() > mark) {
+      auto &proto = applied.back()->proto;
+      proto.setInputLock(false);
+      proto.clearUnlockedInput();
+      applied.pop_back();
     }
-    touched.clear();
   }
-  /// Drop every inferred lock and the analysis state of everything a request
-  /// touched, so the next request sees only supplied facts.
+  void releaseCallees() {
+    releaseApplied(0);
+    in_progress.clear();
+    local_inferences.clear();
+  }
+  void releaseAnalysis(Funcdata *fd) {
+    arch.clearAnalysis(fd);
+    dropAnalysisOverrides(fd);
+    fd->getFuncProto().clearUnlockedInput();
+    resetGoStack(fd);
+  }
   void release(Funcdata *selected) {
     restoreParameterNames();
-    for (auto *fd : applied) {
-      unlockOne(fd);
-    }
-    applied.clear();
-    in_progress.clear();
-    touched.insert(selected);
-    for (auto *fd : touched) {
-      arch.clearAnalysis(fd);
-      dropDeindirected(fd);
-      fd->getFuncProto().clearUnlockedInput();
-      fd->getFuncProto().clearUnlockedOutput();
-      resetGoStack(fd);
-    }
-    touched.clear();
+    releaseCallees();
+    releaseAnalysis(selected);
   }
-  const Inferred &infer(uint64_t target, unsigned level) {
-    const auto key = std::make_pair(target, level);
-    auto cached = inferred_cache.find(key);
-    if (cached != inferred_cache.end()) {
+  bool independent(const InferenceWork &work) const {
+    return std::none_of(in_progress.begin(), in_progress.end(),
+      [&](uint64_t ancestor) { return work.dependencies.count(ancestor); });
+  }
+  void recordLookups(const InferenceWork &work) {
+    if (auto *lookups = arch.globals().function_lookups)
+      lookups->insert(work.dependencies.begin(), work.dependencies.end());
+  }
+  const Inferred &infer(uint64_t target, unsigned level, bool shared_tree_globals = false) {
+    const auto key = InferenceKey{target, level, bool(arch.flowoptions & FlowInfo::error_toomanyinstructions)};
+    auto cached = shared_tree_globals ? inferred_cache.end() : inferred_cache.find(key);
+    if (cached != inferred_cache.end() && independent(cached->second)) {
       ++inference_cache_hits;
+      recordLookups(cached->second);
       charge(cached->second.cost);
       return cached->second;
     }
     ++inference_cache_misses;
-    auto exhausted = exhausted_cache.find(key);
-    if (exhausted != exhausted_cache.end() && budget.active && budget.remaining <= exhausted->second)
+    auto exhausted = shared_tree_globals ? exhausted_cache.end() : exhausted_cache.find(key);
+    if (exhausted != exhausted_cache.end() && budget.active &&
+        budget.remaining <= exhausted->second.cost && independent(exhausted->second)) {
+      recordLookups(exhausted->second);
       charge(budget.remaining + 1);
+    }
     const uint64_t before = budget.active ? budget.remaining : 0;
     Inferred out;
     out.size = 1;
     auto *fd = arch.symboltab->getGlobalScope()->queryFunction(Address(arch.getDefaultCodeSpace(), target));
     if (arch.image().executable(target) && fd && !fd->getFuncProto().isInputLocked() &&
         !fd->getFuncProto().isOutputLocked()) {
-      touched.insert(fd);
+      auto &globals = arch.globals();
+      GlobalScope::Scratch scratch(globals, !shared_tree_globals);
+      AnalysisState original(fd);
+      auto *outer = globals.function_lookups;
+      globals.function_lookups = &out.dependencies;
       in_progress.insert(target);
+      const auto mark = applied.size();
+      const auto finish = [&] {
+        releaseApplied(mark);
+        releaseAnalysis(fd);
+        in_progress.erase(target);
+        globals.function_lookups = outer;
+        recordLookups(out);
+        errors.str("");
+      };
       // A callee whose flow cannot be translated (it runs into data or unmapped memory) only
       // costs its own inferred prototype; the selected function must not fail for it.
-      const auto mark = applied.size();
       try {
-        inferBody(fd, target, level, out);
+        inferBody(fd, level, out, shared_tree_globals);
+        if (out.type_recovery_gap && !shared_tree_globals) {
+          // Rebuild the same tree once, allowing its own generated globals to
+          // seed type recovery. Caller globals stay hidden and child results
+          // from this retry are local to the tree. Only the root result can
+          // enter the cache, with the work and lookups of both attempts.
+          releaseApplied(mark);
+          releaseAnalysis(fd);
+          original.restore();
+          globals.dropTransient();
+          out.usable = false;
+          out.output_known = true;
+          out.type_recovery_gap = false;
+          out.size = 1;
+          inferBody(fd, level, out, true);
+        }
       } catch (const BudgetExceeded &e) {
+        finish();
         // A deadline depends on the machine's speed; only the work limit is worth remembering.
-        if (std::string(e.what()) == "native work limit exceeded") exhausted_cache[key] = before;
+        if (!shared_tree_globals && std::string(e.what()) == "native work limit exceeded" && independent(out)) {
+          out.cost = before;
+          exhausted_cache[key] = out;
+        }
         throw;
       } catch (const LowlevelError &) {
-        for (auto i = applied.size(); i-- > mark;) unlockOne(applied[i]);
-        applied.resize(mark);
         out.usable = false;
-        errors.str("");
-        in_progress.erase(target);
-        arch.clearAnalysis(fd);
+      } catch (...) {
+        finish();
+        throw;
       }
+      finish();
     }
     if (out.size > 16) out.usable = false;
     out.cost = budget.active ? before - budget.remaining : 0;
-    return inferred_cache.emplace(key, std::move(out)).first->second;
+    if (!shared_tree_globals && cached == inferred_cache.end() && independent(out))
+      return inferred_cache.emplace(key, std::move(out)).first->second;
+    local_inferences.push_back(std::move(out));
+    return local_inferences.back();
   }
-  void inferBody(Funcdata *fd, uint64_t target, unsigned level, Inferred &out) {
-    {
-      int4 status = analyze(fd);
-      const auto own_errors = errors.str();
-      if (corroboratedWin64Inputs(fd)) {
-        out.usable = status >= 0;
-        collect(fd, out);
-        if (out.usable && !out.output_known) {
-          in_progress.erase(target);
-          arch.clearAnalysis(fd);
-          errors.str("");
+  void inferBody(Funcdata *fd, unsigned level, Inferred &out, bool shared_tree_globals) {
+    int4 status = analyze(fd);
+    const auto own_errors = errors.str();
+    if (corroboratedWin64Inputs(fd)) {
+      out.usable = status >= 0;
+      collect(fd, out);
+      if (out.usable && !out.output_known) return;
+    }
+    // Child prototypes cannot repair an undecodable body. Nor can they supply
+    // the prototype of an indirect call through this function's own input.
+    // Such bodies never pass collect(), so do not recursively analyze their
+    // unrelated direct callees before rejecting the same result.
+    bool unrepairable = status < 0 || !own_errors.empty();
+    for (auto it = arch.commentdb->beginComment(fd->getAddress()); it != arch.commentdb->endComment(fd->getAddress()); ++it) {
+      const auto &text = (*it)->getText();
+      unrepairable |= text.find("Bad instruction") != std::string::npos ||
+        text.find("bad instruction data") != std::string::npos ||
+        text == "WARNING: Subroutine does not return";
+    }
+    for (int4 i = 0; i < fd->numCalls(); ++i) {
+      const auto *call = fd->getCallSpecs(i);
+      const auto *op = call->getOp();
+      unrepairable |= op->code() == CPUI_CALLIND && op->getIn(0)->isInput() &&
+        (!call->isInputLocked() || !call->isOutputLocked());
+      if (op->code() == CPUI_CALL && (!call->isInputLocked() || !call->isOutputLocked())) {
+        const auto &entry = call->getEntryAddress();
+        auto *callee = entry.isInvalid() ? nullptr : arch.symboltab->getGlobalScope()->queryFunction(entry);
+        // directTargets() cannot infer external, missing or partly locked
+        // prototypes. Other children cannot repair this direct call either.
+        unrepairable |= !callee || !arch.image().executable(entry.getOffset()) ||
+          callee->getFuncProto().isInputLocked() || callee->getFuncProto().isOutputLocked();
+      }
+    }
+    if (unrepairable) {
+      out.usable = false;
+      return;
+    }
+    std::vector<std::pair<uint64_t, const Inferred *>> usable_children;
+    if (level < 4) {
+      for (auto child : directTargets(fd)) {
+        const Inferred *entry = nullptr;
+        if (!in_progress.count(child) && out.size <= 16) {
+          entry = &infer(child, level + 1, shared_tree_globals);
+          out.size += entry->size;
+        }
+        if (entry && entry->usable) {
+          usable_children.emplace_back(child, entry);
+        } else if (homedParameters(fd) != 4) {
+          // This direct call stays unknown, and only a complete four-register home prologue
+          // lets collect() accept a body with an unknown call. Without one the answer is
+          // settled, so the remaining children and the second analysis pass cannot change it.
+          out.usable = false;
           return;
         }
       }
-      // Child prototypes cannot repair an undecodable body. Nor can they supply
-      // the prototype of an indirect call through this function's own input.
-      // Such bodies never pass collect(), so do not recursively analyze their
-      // unrelated direct callees before rejecting the same result.
-      bool unrepairable = status < 0 || !own_errors.empty();
-      for (auto it = arch.commentdb->beginComment(fd->getAddress()); it != arch.commentdb->endComment(fd->getAddress()); ++it) {
-        const auto &text = (*it)->getText();
-        unrepairable |= text.find("Bad instruction") != std::string::npos ||
-          text.find("bad instruction data") != std::string::npos ||
-          text == "WARNING: Subroutine does not return";
-      }
-      for (int4 i = 0; i < fd->numCalls(); ++i) {
-        const auto *call = fd->getCallSpecs(i);
-        const auto *op = call->getOp();
-        unrepairable |= op->code() == CPUI_CALLIND && op->getIn(0)->isInput() &&
-          (!call->isInputLocked() || !call->isOutputLocked());
-        if (op->code() == CPUI_CALL && (!call->isInputLocked() || !call->isOutputLocked())) {
-          const auto &entry = call->getEntryAddress();
-          auto *callee = entry.isInvalid() ? nullptr : arch.symboltab->getGlobalScope()->queryFunction(entry);
-          // directTargets() cannot infer external, missing or partly locked
-          // prototypes. Other children cannot repair this direct call either.
-          unrepairable |= !callee || !arch.image().executable(entry.getOffset()) ||
-            callee->getFuncProto().isInputLocked() || callee->getFuncProto().isOutputLocked();
-        }
-      }
-      if (unrepairable) {
-        out.usable = false;
-        in_progress.erase(target);
-        arch.clearAnalysis(fd);
-        errors.str("");
-        return;
-      }
-      std::vector<std::pair<uint64_t, const Inferred *>> usable_children;
-      if (level < 4) {
-        for (auto child : directTargets(fd)) {
-          const Inferred *entry = nullptr;
-          if (!in_progress.count(child) && out.size <= 16) {
-            entry = &infer(child, level + 1);
-            out.size += entry->size;
-          }
-          if (entry && entry->usable) {
-            usable_children.emplace_back(child, entry);
-          } else if (homedParameters(fd) != 4) {
-            // This direct call stays unknown, and only a complete four-register home prologue
-            // lets collect() accept a body with an unknown call. Without one the answer is
-            // settled, so the remaining children and the second analysis pass cannot change it.
-            out.usable = false;
-            in_progress.erase(target);
-            arch.clearAnalysis(fd);
-            errors.str("");
-            return;
-          }
-        }
-      }
-      if (!usable_children.empty()) {
-        const auto mark = applied.size();
-        for (auto &[child, entry] : usable_children) apply(child, *entry, fd);
-        status = analyze(fd);
-        out.usable = status >= 0;
-        collect(fd, out);
-        for (auto i = applied.size(); i-- > mark;) unlockOne(applied[i]);
-        applied.resize(mark);
-      } else {
-        errors.str(own_errors);
-        out.usable = status >= 0;
-        collect(fd, out);
-      }
-      in_progress.erase(target);
-      arch.clearAnalysis(fd);
-      errors.str("");
+    }
+    if (!usable_children.empty()) {
+      for (auto &[child, entry] : usable_children) apply(child, *entry, fd);
+      status = analyze(fd);
+      out.usable = status >= 0;
+      collect(fd, out);
+    } else {
+      errors.str(own_errors);
+      out.usable = status >= 0;
+      collect(fd, out);
     }
   }
   /// Name unlocked locals and parameters passed directly (or by address) to a
@@ -2272,7 +2466,7 @@ public:
     std::map<Symbol *, std::vector<std::string>> candidates;
     std::map<Symbol *, std::vector<std::string>> inferred_roles;
     std::set<uint64_t> inferred_callees;
-    for (const auto *callee : applied) inferred_callees.insert(callee->getAddress().getOffset());
+    for (const auto &callee : applied) inferred_callees.insert(callee->fd->getAddress().getOffset());
     for (int4 i = 0; i < fd->numCalls(); ++i) {
       const auto *call = fd->getCallSpecs(i);
       if (!call->isInputLocked()) continue;
@@ -2309,16 +2503,6 @@ public:
     for (auto &entry : inferred_roles)
       if (!candidates.count(entry.first)) candidates.emplace(entry.first, std::move(entry.second));
     return candidates;
-  }
-  void unlockOne(Funcdata *fd) {
-    fd->getFuncProto().setInputLock(false);
-    fd->getFuncProto().setOutputLock(false);
-    fd->getFuncProto().setModelLock(false);
-    auto model = function_models.find(fd->getAddress().getOffset());
-    if (model != function_models.end()) {
-      fd->getFuncProto().setModel(model->second);
-      fd->getFuncProto().setModelLock(true);
-    }
   }
   /// Count explicit Win64 entry stores into the ABI's four register home slots.
   /// These are independent evidence of parameters even when optimization removes
@@ -2372,10 +2556,17 @@ public:
   }
   /// Decide whether \p fd's finished analysis is trustworthy, and if so keep its pieces.
   void collect(Funcdata *fd, Inferred &out) {
+    out.type_recovery_gap = false;
     if (!out.usable || fd->getFuncProto().numParams() > 32 || !errors.str().empty()) { out.usable = false; return; }
-    for (auto it = arch.commentdb->beginComment(fd->getAddress()); it != arch.commentdb->endComment(fd->getAddress()); ++it)
-      if (((*it)->getType() & (Comment::warning | Comment::warningheader)) &&
-          inferenceGap((*it)->getText())) out.usable = false;
+    bool other_gap = false;
+    for (auto it = arch.commentdb->beginComment(fd->getAddress()); it != arch.commentdb->endComment(fd->getAddress()); ++it) {
+      if (!((*it)->getType() & (Comment::warning | Comment::warningheader))) continue;
+      const auto &text = (*it)->getText();
+      if (!inferenceGap(text)) continue;
+      out.usable = false;
+      if (text == "WARNING: Type propagation algorithm not settling") out.type_recovery_gap = true;
+      else other_gap = true;
+    }
     const auto homes = homedParameters(fd);
     if (homes && fd->getFuncProto().numParams() < int4(homes)) out.usable = false;
     bool unknown_calls = false;
@@ -2383,6 +2574,7 @@ public:
       const auto *call = fd->getCallSpecs(i);
       if (!call->isInputLocked() || !call->isOutputLocked()) unknown_calls = true;
     }
+    out.type_recovery_gap &= !other_gap && !unknown_calls;
     if (unknown_calls) {
       // Independent ABI evidence can corroborate the inputs. Keep the return
       // unlocked and its uncertainty visible to callers.
@@ -2397,40 +2589,6 @@ public:
         if (index < 0 || size_t(index) >= out.pieces.innames.size()) continue;
         auto &current = out.pieces.innames[index];
         if (genericParameterName(current)) current = name;
-      }
-      // A non-leaf or memory-dependent result can carry request-local pointer,
-      // array or global types. Retain those results only within the original
-      // request. Pure scalar leaves cannot observe another function's hint.
-      const auto scalar = [](const Datatype *type) {
-        const auto kind = type->getMetatype();
-        return type->getSize() <= 8 && (kind == TYPE_VOID || kind == TYPE_UNKNOWN ||
-          kind == TYPE_INT || kind == TYPE_UINT || kind == TYPE_BOOL || kind == TYPE_FLOAT);
-      };
-      out.context_independent = spec.sla == sla_x64_bytes && spec.windows &&
-        fd->numCalls() == 0 && fd->getBasicBlocks().getSize() == 1 && scalar(out.pieces.outtype) &&
-        std::all_of(out.pieces.intypes.begin(), out.pieces.intypes.end(), scalar);
-      for (auto it = fd->beginOpAll(); out.context_independent && it != fd->endOpAll(); ++it) {
-        const auto code = it->second->code();
-        if (code == CPUI_LOAD || code == CPUI_STORE || code == CPUI_CALL || code == CPUI_CALLIND || code == CPUI_CALLOTHER ||
-            code == CPUI_CPOOLREF || code == CPUI_NEW) out.context_independent = false;
-        for (int4 i = 0; out.context_independent && i < it->second->numInput(); ++i) {
-          const auto *input = it->second->getIn(i);
-          if (input->isConstant() && arch.image().mapped(input->getOffset())) out.context_independent = false;
-        }
-      }
-      for (auto it = fd->beginLoc(); out.context_independent && it != fd->endLoc(); ++it) {
-        const auto *input = *it;
-        if (!input->isInput() || input->isSpacebase()) continue;
-        bool parameter = false;
-        for (int4 i = 0; i < fd->getFuncProto().numParams(); ++i) {
-          const auto *param = fd->getFuncProto().getParam(i);
-          const auto &address = param->getAddress();
-          if (input->getSpace() != address.getSpace() || input->getOffset() < address.getOffset()) continue;
-          const auto offset = input->getOffset() - address.getOffset();
-          const auto size = uint64_t(param->getSize());
-          parameter |= offset <= size && uint64_t(input->getSize()) <= size - offset;
-        }
-        if (!parameter) out.context_independent = false;
       }
     }
   }
@@ -2583,8 +2741,40 @@ public:
     }
     return seen && partial;
   }
+  // For a short straight-line wrapper, data typing cannot change which
+  // instructions are direct calls. Check raw flow as the decompiler may have
+  // already removed a branch or resolved an indirect call in its first pass.
+  bool fixedDirectCalls(Funcdata *fd) {
+    if (!fd->numCalls() || fd->getBasicBlocks().getSize() != 1 || fd->getOverride().hasFlowOverride())
+      return false;
+    std::map<Address, Address> sites;
+    for (int4 i = 0; i < fd->numCalls(); ++i) {
+      const auto *call = fd->getCallSpecs(i);
+      if (call->getOp()->code() != CPUI_CALL || call->isInline() || call->isNoReturn()) return false;
+      sites.emplace(call->getOp()->getAddr(), call->getEntryAddress());
+    }
+    Address pc = fd->getAddress();
+    int4 calls = 0;
+    try {
+      for (unsigned i = 0; i < 64; ++i) {
+        WrapperFlow flow;
+        const auto length = arch.translate->oneInstruction(flow, pc);
+        if (length <= 0 || flow.userop || flow.flows > 1) return false;
+        if (flow.flows) {
+          if (flow.opcode == CPUI_RETURN) return calls == fd->numCalls();
+          auto site = sites.find(pc);
+          if (flow.opcode != CPUI_CALL || site == sites.end() || site->second != flow.target) return false;
+          ++calls;
+        }
+        pc = pc + length;
+      }
+    } catch (const LowlevelError &) {
+    } catch (const DecoderError &) {
+    }
+    return false;
+  }
   /// Infer and lock the direct callees of \p selected; returns how many were applied.
-  size_t inferDirect(Funcdata *selected) {
+  size_t inferDirect(Funcdata *selected, bool *fixed_outputs) {
     in_progress.insert(selected->getAddress().getOffset());
     size_t count = 0, seen = 0;
     std::vector<std::pair<uint64_t, const Inferred *>> usable;
@@ -2592,7 +2782,15 @@ public:
       if (in_progress.count(target)) continue;
       if (++seen > 16) break;
       const auto &entry = infer(target, 1);
-      if (entry.usable) usable.emplace_back(target, &entry);
+      if (entry.usable) {
+        // A void inference's output lock depends on the caller's result liveness,
+        // which can change when data types are applied.
+        if (fixed_outputs && entry.output_known && entry.pieces.outtype->getMetatype() == TYPE_VOID) {
+          *fixed_outputs = false;
+          return 0;
+        }
+        usable.emplace_back(target, &entry);
+      }
     }
     for (auto &[target, entry] : usable) { apply(target, *entry, selected); ++count; }
     return count;
@@ -3091,6 +3289,7 @@ bool Session::set_callsite_arguments(uint64_t caller, uint64_t site, uint64_t ta
     proto->setModelLock(true);
     auto *override_proto = proto.release();
     fd->getOverride().insertProtoOverride(Address(arch.getDefaultCodeSpace(), site), override_proto);
+    impl->explicit_callsite_prototypes.emplace(caller, site);
     impl->callsite_prototypes[{caller, site}] = {target, override_proto};
     pieces.intypes.resize(4);
     pieces.innames.resize(4);
@@ -3144,6 +3343,7 @@ bool Session::set_message_send(uint64_t caller, uint64_t site, uint32_t count) {
     proto->setOutputLock(false);
     proto->setModelLock(true);
     fd->getOverride().insertProtoOverride(Address(arch.getDefaultCodeSpace(), site), proto.release());
+    impl->explicit_callsite_prototypes.emplace(caller, site);
     impl->invalidateInferred();
     return true;
   });
@@ -4166,7 +4366,6 @@ NativeOutput Session::decompile(uint64_t address, uint32_t timeout_ms, uint32_t 
       throw std::runtime_error("invalid decompilation limits");
     auto &arch = impl->arch;
     if (!arch.image().executable(address)) throw std::runtime_error("function is not in executable mapped memory");
-    impl->dropRequestLocalInferences();
     auto *fd = arch.symboltab->getGlobalScope()->queryFunction(Address(arch.getDefaultCodeSpace(), address));
     // A function nobody registered is created for this request and removed when it ends. Left behind,
     // it would make every later request that mentions its address see a function there (a code
@@ -4224,43 +4423,18 @@ NativeOutput Session::decompile(uint64_t address, uint32_t timeout_ms, uint32_t 
     double initial_ms = 0, data_ms = 0, returns_ms = 0, inference_ms = 0;
     auto &proto = fd->getFuncProto();
     // Hints are request-local. Explicit or archive-backed locks always win.
-    struct TemporaryPrototype {
-      Impl &owner;
-      FuncProto &proto;
-      uint64_t target;
-      ProtoModel *model;
-      int4 extra;
-      bool model_locked;
-      bool return_applied = false;
-      bool cdecl_applied = false;
-      bool restored = false;
-      void restore() {
-        if (restored) return;
-        restored = true;
-        if (return_applied) {
-          proto.setOutputLock(false);
-          proto.clearUnlockedOutput();
-        }
-        if (cdecl_applied || return_applied) {
-          proto.setModel(model);
-          proto.setModelLock(model_locked);
-          proto.setExtraPop(extra);
-        }
-        // Analysis can retain ABI state beyond the explicit prototype flags.
-        // Reusing prior entries here narrows some Rust multi-register returns.
-        if (return_applied || cdecl_applied)
-          owner.invalidateTemporary(target, "restore temporary ABI");
-      }
-      ~TemporaryPrototype() { restore(); }
-    } temporary{*impl, proto, address, arch.getModel(proto.getModelName()), proto.getExtraPop(), proto.isModelLocked()};
+    Impl::AnalysisState original(fd);
+    const bool model_locked = proto.isModelLocked();
+    bool cdecl_applied = false;
+    bool return_applied = false;
+    bool temporary_input_lock = false;
     try {
       if (use_cdecl && !impl->spec.wide && !proto.isModelLocked() &&
           !proto.isInputLocked() && !proto.isOutputLocked()) {
         if (auto *model = arch.getModel("__cdecl")) {
-          impl->invalidateTemporary(address, "temporary calling convention");
           proto.setModel(model);
           proto.setModelLock(true);
-          temporary.cdecl_applied = true;
+          cdecl_applied = true;
         }
       }
       arch.max_instructions = max_instructions;
@@ -4277,21 +4451,63 @@ NativeOutput Session::decompile(uint64_t address, uint32_t timeout_ms, uint32_t 
       // Name the data the first pass found, then analyze again so the names print.
       initial_ms = elapsed(phase);
       phase = Clock::now();
-      // The symbols are not part of the supplied facts: they live for this request only.
-      if (result >= 0 && impl->addDataSymbols(fd)) {
+      size_t inferred = 0;
+      std::string skipped;
+      bool reanalyzing = false;
+      const auto runInference = [&](bool *fixed_outputs) {
         try {
           auto guard = fresh();
-          result = impl->analyze(fd);
-          baseline_errors = impl->errors.str();
-        } catch (const BudgetExceeded &) {
-          impl->dropDataSymbols();
-          impl->release(fd);
-          auto guard = fresh();
-          result = impl->analyze(fd);
-          baseline_errors = impl->errors.str();
+          inferred = impl->inferDirect(fd, fixed_outputs);
+          reanalyzing = inferred != 0;
+          if (inferred) result = impl->analyze(fd);
+        } catch (const BudgetExceeded &e) {
+          skipped = e.what();
+        } catch (const LowlevelError &e) {
+          skipped = e.explain;
+        } catch (const DecoderError &e) {
+          skipped = e.explain;
         }
+      };
+      bool combined = false;
+      bool inference_finished = false;
+      double early_inference_ms = 0;
+      const auto forwarder = impl->variadic_forwarders.find(address);
+      // The symbols are not part of the supplied facts: they live for this request only.
+      if (result >= 0 && impl->addDataSymbols(fd)) {
+        // Keep the data-first pass for call discovery and for return heuristics
+        // that read the data-typed caller. Fixed x64 callers with no return hint
+        // can apply data names and inferred prototypes in the same re-analysis.
+        if (!return_bytes && impl->spec.sla == sla_x64_bytes &&
+            forwarder == impl->variadic_forwarders.end() && impl->fixedDirectCalls(fd)) {
+          const auto start = Clock::now();
+          bool fixed_outputs = true;
+          runInference(&fixed_outputs);
+          early_inference_ms = elapsed(start);
+          inference_finished = skipped.empty() && fixed_outputs && result >= 0;
+          combined = inference_finished && inferred;
+          if (!combined) {
+            impl->releaseCallees();
+            inferred = 0;
+            skipped.clear();
+            if (reanalyzing) impl->releaseAnalysis(fd);
+            reanalyzing = false;
+          }
+        }
+        if (!combined) {
+          try {
+            auto guard = fresh();
+            result = impl->analyze(fd);
+          } catch (const BudgetExceeded &) {
+            impl->release(fd);
+            impl->dropDataSymbols();
+            auto guard = fresh();
+            result = impl->analyze(fd);
+          }
+          inference_finished &= result >= 0;
+        }
+        baseline_errors = impl->errors.str();
       }
-      data_ms = elapsed(phase);
+      data_ms = elapsed(phase) - early_inference_ms;
       phase = Clock::now();
       Datatype *hinted_return = nullptr;
       const int4 scalar_float_bytes = result >= 0 && baseline_errors.empty() &&
@@ -4301,7 +4517,6 @@ NativeOutput Session::decompile(uint64_t address, uint32_t timeout_ms, uint32_t 
       const bool boolean_return = return_bytes == 1 && impl->spec.wide &&
           impl->spec.sla == sla_x64_bytes && impl->booleanByteReturns(fd);
       bool forwarded_return = false;
-      const auto forwarder = impl->variadic_forwarders.find(address);
       if (result >= 0 && forwarder != impl->variadic_forwarders.end() && proto.isDotdotdot() &&
           !proto.isOutputLocked() && !proto.isNoReturn()) {
         auto *callee = arch.symboltab->getGlobalScope()->queryFunction(
@@ -4310,9 +4525,9 @@ NativeOutput Session::decompile(uint64_t address, uint32_t timeout_ms, uint32_t 
           // This wrapper's verified epilogue forwards RAX unchanged. Analyze the
           // callee independently, accepting only a finished, canonical RAX result.
           // Unknown callees inside it still leave the semantic type uncertain.
+          Impl::AnalysisState original_callee(callee);
           try {
             auto guard = fresh();
-            impl->touched.insert(callee);
             bool valid = impl->analyze(callee) >= 0 && impl->errors.str().empty();
             for (auto it = arch.commentdb->beginComment(callee->getAddress());
                  it != arch.commentdb->endComment(callee->getAddress()); ++it)
@@ -4331,9 +4546,7 @@ NativeOutput Session::decompile(uint64_t address, uint32_t timeout_ms, uint32_t 
           } catch (const LowlevelError &) {
           } catch (const DecoderError &) {
           }
-          arch.clearAnalysis(callee);
-          callee->getFuncProto().clearUnlockedInput();
-          callee->getFuncProto().clearUnlockedOutput();
+          impl->releaseAnalysis(callee);
           impl->errors.str(baseline_errors);
         }
       }
@@ -4354,42 +4567,29 @@ NativeOutput Session::decompile(uint64_t address, uint32_t timeout_ms, uint32_t 
         hinted_return = arch.types->getBase(return_bytes, TYPE_UNKNOWN);
       }
       if (result >= 0 && hinted_return && !proto.isNoReturn() && !proto.isOutputLocked() &&
-          (forwarded_return || (!proto.isInputLocked() && (!proto.isModelLocked() || temporary.cdecl_applied || !impl->spec.wide))) &&
+          (forwarded_return || (!proto.isInputLocked() && (!proto.isModelLocked() || cdecl_applied || !impl->spec.wide))) &&
           (proto.getOutputType()->getMetatype() == TYPE_VOID || boolean_return || scalar_float_bytes ||
            (!impl->spec.wide && (return_bytes == 4 || undefined_high) && proto.getOutputType()->getSize() == 8))) {
-        impl->invalidateTemporary(address, "temporary return hint");
         PrototypePieces pieces;
         proto.getPieces(pieces);
         pieces.outtype = hinted_return;
+        // A forwarded result may temporarily lock otherwise unlocked inputs.
+        temporary_input_lock = forwarded_return && !proto.isInputLocked();
         proto.setPieces(pieces);
         proto.setInputLock(forwarded_return);
-        proto.setModelLock(temporary.cdecl_applied || temporary.model_locked);
-        temporary.return_applied = true;
+        proto.setModelLock(cdecl_applied || model_locked);
+        return_applied = true;
         auto guard = fresh();
         result = impl->analyze(fd);
         baseline_errors = impl->errors.str();
       }
       returns_ms = elapsed(phase);
       phase = Clock::now();
-      size_t inferred = 0;
-      std::string skipped;
-      bool reanalyzing = false;
-      try {
-        auto guard = fresh();
-        inferred = impl->inferDirect(fd);
-        reanalyzing = inferred != 0;
-        if (inferred) result = impl->analyze(fd);
-      } catch (const BudgetExceeded &e) {
-        skipped = e.what();
-      } catch (const LowlevelError &e) {
-        skipped = e.explain;
-      } catch (const DecoderError &e) {
-        skipped = e.explain;
-      }
+      if (!inference_finished) runInference(nullptr);
       if (!skipped.empty()) {
         // Enrichment is optional: drop it. Callee analysis leaves the selected function's own
         // analysis as it was, so only a limit hit while redoing that one needs it done again.
-        impl->releaseCallees(fd);
+        impl->releaseCallees();
         inferred = 0;
         if (reanalyzing) {
           impl->release(fd);
@@ -4402,7 +4602,7 @@ NativeOutput Session::decompile(uint64_t address, uint32_t timeout_ms, uint32_t 
         impl->errors.str(baseline_errors);
       }
       // Keep one representative for repeated optimization comments before both prints.
-      inference_ms = elapsed(phase);
+      inference_ms = early_inference_ms + elapsed(phase);
       phase = Clock::now();
       rust::Vec<rust::String> file_warnings;
       std::set<std::string> seen_comments;
@@ -4454,15 +4654,15 @@ NativeOutput Session::decompile(uint64_t address, uint32_t timeout_ms, uint32_t 
         inferred_go |= impl->go_stack_functions.count(fd->getCallSpecs(i)->getEntryAddress().getOffset()) != 0;
       if (inferred_go)
         response.warnings.push_back("Go ABI0 argument/result storage inferred from pclntab and stack accesses; semantic types remain uncertain.");
-      if (temporary.return_applied && scalar_float_bytes)
+      if (return_applied && scalar_float_bytes)
         response.notes.push_back("Scalar floating-point return inferred from the AArch64 return register.");
-      else if (temporary.return_applied)
+      else if (return_applied)
         response.warnings.push_back(forwarded_return
             ? "Return storage inferred from the forwarded callee; its semantic type is uncertain."
             : undefined_high
                 ? "An undefined local stack value in EDX was excluded from the inferred return; its semantic type is uncertain."
                 : "Return storage inferred from a caller or complete leaf; its type and width are uncertain.");
-      if (temporary.cdecl_applied)
+      if (cdecl_applied)
         response.warnings.push_back("The x86 cdecl calling convention was inferred from recursive caller stack cleanup.");
       {
         BudgetGuard guard(timeout_ms, impl->print_work_limit ? impl->print_work_limit : max_work, overall);
@@ -4619,9 +4819,10 @@ NativeOutput Session::decompile(uint64_t address, uint32_t timeout_ms, uint32_t 
         response.call_args.clear();
         response.call_pops.clear();
       }
+      if (temporary_input_lock) proto.setInputLock(false);
       impl->release(fd);
+      impl->dropRequestedWrapper(fd);
       impl->dropDataSymbols();
-      temporary.restore();
       response.inference_cache_invalidations = impl->inference_cache_invalidations;
       response.inference_cache_evictions = impl->inference_cache_evictions;
       for (const auto &entry : impl->inference_invalidation_reasons)
@@ -4629,7 +4830,9 @@ NativeOutput Session::decompile(uint64_t address, uint32_t timeout_ms, uint32_t 
       return response;
     } catch (const BudgetExceeded &) {
       arch.print->setOutputStream(&impl->errors);
+      if (temporary_input_lock) proto.setInputLock(false);
       impl->release(fd);
+      impl->dropRequestedWrapper(fd);
       impl->dropDataSymbols();
       throw;
     } catch (...) {
@@ -4646,6 +4849,7 @@ NativeOutput Session::decompile(uint64_t address, uint32_t timeout_ms, uint32_t 
       if (e.explain.find("maximum allowable instructions") == std::string::npos) throw;
       impl->poisoned = false;
       impl->release(fd);
+      impl->dropRequestedWrapper(fd);
       impl->dropDataSymbols();
       NativeOutput truncated;
       try {
@@ -4657,6 +4861,7 @@ NativeOutput Session::decompile(uint64_t address, uint32_t timeout_ms, uint32_t 
         if (retry.explain.find("First op not marked as entry point") == std::string::npos) throw;
         impl->poisoned = false;
         impl->release(fd);
+        impl->dropRequestedWrapper(fd);
         impl->dropDataSymbols();
         throw std::runtime_error("Flow exceeded the maximum allowable instructions (" +
                                  std::to_string(max_instructions) +
