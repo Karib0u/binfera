@@ -199,22 +199,11 @@ impl Drop for Worker {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
-    fn fixture(dir: &Path) -> PathBuf {
-        let exe = dir.join("worker");
-        std::fs::write(
-            &exe,
-            r#"#!/bin/sh
-printf '%s\n' '{"type":"ready","functions":[4096]}'
-IFS= read -r request
-exec sleep 60
-"#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
-        exe
-    }
+    const STALLED_WORKER: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/stalled_worker.sh"
+    );
 
     fn gone(pid: u32) -> bool {
         !Command::new("kill")
@@ -232,7 +221,7 @@ exec sleep 60
         let mut pid = 0;
         let error = pool
             .with(
-                &fixture(dir.path()),
+                Path::new(STALLED_WORKER),
                 "sample",
                 dir.path().join("batch"),
                 || Ok(Arc::new(NamedTempFile::new_in(dir.path()).unwrap())),
@@ -254,7 +243,7 @@ exec sleep 60
         let pool = WorkerPool::with_idle_timeout(Duration::from_millis(50));
         let pid = pool
             .with(
-                &fixture(dir.path()),
+                Path::new(STALLED_WORKER),
                 "sample",
                 dir.path().join("batch"),
                 || Ok(Arc::new(NamedTempFile::new_in(dir.path()).unwrap())),
