@@ -517,7 +517,7 @@ pub(crate) fn from_x86(
 
 /// Sign-extend the low `bits` bits of `value` (bit `bits - 1` is the sign
 /// bit), returned widened to `i64`.
-fn sign_extend(value: u32, bits: u32) -> i64 {
+pub(crate) fn sign_extend(value: u32, bits: u32) -> i64 {
     let shift = 32 - bits;
     i64::from((value << shift) as i32 >> shift)
 }

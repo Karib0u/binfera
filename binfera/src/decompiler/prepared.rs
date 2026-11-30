@@ -127,6 +127,7 @@ impl PreparedSessionFacts {
             ),
         }
         session.apply_dwarf(analysis, go_facts.map(|go| &go.binary));
+        session.prepopulate_data_symbols(analysis)?;
         Ok(session)
     }
 

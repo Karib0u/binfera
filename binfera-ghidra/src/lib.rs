@@ -132,6 +132,15 @@ mod ffi {
         /// `float`, `signed`, `unsigned`, `bool`, `pointer` or `unknown`.
         kind: String,
     }
+
+    #[derive(Clone, Copy, Default)]
+    struct DataSymbolReference {
+        address: u64,
+        size: u32,
+        address_taken: bool,
+        written: bool,
+        mixed_sizes: bool,
+    }
     /// A stack symbol of the decompiled function.
     struct NativeStackSlot {
         name: String,
@@ -345,6 +354,11 @@ mod ffi {
             results: u32,
         ) -> Result<bool>;
         fn set_counted_strings(self: Pin<&mut Session>, enabled: bool) -> Result<()>;
+        fn prepopulate_data_symbols(
+            self: Pin<&mut Session>,
+            refs: &[DataSymbolReference],
+            header_end: u64,
+        ) -> Result<()>;
         fn set_linux_syscalls(self: Pin<&mut Session>, enabled: bool) -> Result<()>;
         fn apply_prototype(self: Pin<&mut Session>, address: u64, name: &str) -> Result<bool>;
         fn validate_prototype_pack(self: Pin<&mut Session>, max_report: u32) -> Result<String>;
@@ -422,9 +436,9 @@ mod ffi {
 
 pub use cxx::Exception as Error;
 pub use ffi::{
-    CodeRange, CppParameter, DebugField, DebugParameter, DebugType, EmuStop, Language,
-    NativeCallArgument, NativeCallPop, NativeGlobal, NativeOutput, NativeStackSlot, ValueType,
-    VfTable,
+    CodeRange, CppParameter, DataSymbolReference, DebugField, DebugParameter, DebugType, EmuStop,
+    Language, NativeCallArgument, NativeCallPop, NativeGlobal, NativeOutput, NativeStackSlot,
+    ValueType, VfTable,
 };
 
 /// The packed Ghidra type and prototype archive for one language; empty where none is bundled.
@@ -688,6 +702,19 @@ impl Session {
     /// not typed as text, since the terminator is not where such a string ends.
     pub fn set_counted_strings(&mut self, enabled: bool) -> Result<(), Error> {
         self.inner.pin_mut().set_counted_strings(enabled)
+    }
+
+    /// Install generated data symbols after the image's explicit symbols have been registered.
+    /// References must be sorted by address and unique.
+    /// Pass the end of a zero-based Mach-O header or zero when there is no such header.
+    pub fn prepopulate_data_symbols(
+        &mut self,
+        refs: &[DataSymbolReference],
+        header_end: u64,
+    ) -> Result<(), Error> {
+        self.inner
+            .pin_mut()
+            .prepopulate_data_symbols(refs, header_end)
     }
     /// Enable Linux syscall resolution for Linux languages (enabled by default).
     /// Disable for a non-Linux image using the same System V calling convention.

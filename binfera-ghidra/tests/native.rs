@@ -2225,6 +2225,85 @@ fn readonly_ascii_and_utf16_arrays_print_as_literals() -> Result<(), Box<dyn std
 }
 
 #[test]
+fn prepopulated_data_skips_the_naming_pass_and_keeps_request_globals(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use binfera_ghidra::{DataSymbolReference, ValueType};
+
+    let mut session = Session::new(Language::X86Windows32)?;
+    for (at, code, name, result) in [
+        (
+            0x1000,
+            [0xa1, 0, 0x20, 0, 0, 0xc3],
+            "read_seeded",
+            ValueType::U32,
+        ),
+        (
+            0x1010,
+            [0xa1, 4, 0x20, 0, 0, 0xc3],
+            "read_other",
+            ValueType::U32,
+        ),
+        (
+            0x1020,
+            [0xb8, 0, 0x30, 0, 0, 0xc3],
+            "literal",
+            ValueType::CharPointer,
+        ),
+    ] {
+        session.add_section(at, &code, true, true)?;
+        session.add_function(at, name, false)?;
+        session.set_signature(at, result, &[])?;
+    }
+    // movsd [0x2000], xmm0; ret. The wide store takes a request-local symbol.
+    session.add_section(
+        0x1030,
+        &[0xf2, 0x0f, 0x11, 0x05, 0, 0x20, 0, 0, 0xc3],
+        true,
+        true,
+    )?;
+    session.add_function(0x1030, "write_wide", false)?;
+    session.set_signature(0x1030, ValueType::Void, &[])?;
+    session.add_section(0x2000, &[0; 8], false, false)?;
+    session.add_section(0x3000, b"hello\0", false, true)?;
+    session.prepopulate_data_symbols(
+        &[
+            DataSymbolReference {
+                address: 0x2000,
+                size: 4,
+                ..Default::default()
+            },
+            DataSymbolReference {
+                address: 0x3000,
+                address_taken: true,
+                ..Default::default()
+            },
+        ],
+        0,
+    )?;
+
+    for (address, passes, size, global, text) in [
+        (0x1000, 1, 4, "DAT_00002000", "DAT_00002000"),
+        (0x1010, 2, 4, "DAT_00002004", "DAT_00002004"),
+        (0x1020, 1, 6, "s_hello_00003000", "\"hello\""),
+        (0x1030, 2, 8, "DAT_00002000", "DAT_00002000"),
+        (0x1000, 1, 4, "DAT_00002000", "DAT_00002000"),
+    ] {
+        let output = session.decompile(address, 5000, 1000, 1000000)?;
+        assert_eq!(output.analysis_passes, passes, "{}", output.text);
+        assert!(output.text.contains(text), "{}", output.text);
+        assert_eq!(output.globals.len(), 1, "{}", output.text);
+        assert_eq!(output.globals[0].name, global);
+        assert_eq!(output.globals[0].size, size);
+        assert!(
+            !output.text.contains("overlap smaller symbols"),
+            "{}",
+            output.text
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn counted_strings_are_named_not_printed() -> Result<(), Box<dyn std::error::Error>> {
     // Go and Rust pack strings without terminators: the scan would read "hello" and its
     // neighbour as one literal. The address is passed to a callee without a prototype.

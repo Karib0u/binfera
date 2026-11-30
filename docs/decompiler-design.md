@@ -61,12 +61,14 @@ The Rust result always carries timings; the CLI drops them unless `--timing` so 
 
 ## Request pipeline
 
+Session initialization names data from sorted static references after registering the image's explicit symbols. It types unambiguous, read-only string literals and leaves uncertain storage to per-function analysis.
+
 What happens for one `decompile_function`:
 
 1. **Register** the entry if recovery missed it. Direct tail calls and IAT jump thunks get Ghidra's `CALL_RETURN` flow override.
 2. **Infer callee prototypes** for up to 16 unknown direct callees, 16 analyzed functions below each, four call levels deep. Only clean analyses (no gaps, no unknown callees) contribute.
 3. **Analyze** the function.
-4. **Name data**: find the data addresses it touches, add Ghidra-style symbols, analyze again.
+4. **Name data** by finding the data addresses the function touches. Analyze again only when the finished analysis needs new or replaced symbols.
 5. **Print**, collect warnings and notes, then release every request-local symbol, lock and override.
 
 Each phase gets the full time and work budget. Inference has its own budget; if it runs out the function is decompiled without it and carries an "inference skipped" warning.

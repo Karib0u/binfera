@@ -366,7 +366,7 @@ public:
 // `DAT_<addr>` for plain data, `PTR_<target>_<addr>` for a pointer cell and
 // `s_<text>_<addr>` / `u_<text>_<addr>` for narrow and wide string literals.
 // The embedded engine has no program database, so the adapter derives the same
-// names from the image bytes, per request (see docs/decompiler-design.md). Constants
+// names from the image bytes using static references and per-function analysis. Constants
 // copied from Ghidra 12.1.4's observed labels: at most 32 characters of text,
 // every character other than a letter, digit, `_`, `<` or `>` becomes `_`, trailing
 // line breaks are dropped, and the address is lowercase hex padded to 8 digits.
@@ -815,6 +815,7 @@ class StringPrintC : public PrintC {
     auto *entry = symbol->getFirstWholeMap();
     std::ostringstream literal;
     if (!entry || !element->isCharPrint() || !printCharacterConstant(literal, entry->getAddr(), element)) return false;
+    printed_globals.insert(symbol);
     writable_literals |= !(symbol->getFlags() & Varnode::readonly);
     pushAtom(Atom(literal.str(), vartoken, EmitMarkup::const_color, op, vn));
     return true;
@@ -860,6 +861,11 @@ public:
   bool c_types = true;
   bool unknown_types = false;
   bool writable_literals = false;
+  std::set<const Symbol *> printed_globals;
+  void pushSymbol(const Symbol *symbol, const Varnode *vn, const PcodeOp *op) override {
+    if (symbol->getScope()->isGlobal()) printed_globals.insert(symbol);
+    PrintC::pushSymbol(symbol, vn, op);
+  }
   /// Named values of the enum types the symbolic-constants pass gave API parameters, by type id.
   std::map<uint64_t, SymbolicSet> symbolic;
   /// The Windows API pack, whose `E:` records name handle constants; null for other languages.
@@ -1138,9 +1144,11 @@ StringPrintCapability string_print_capability;
 // callee's lookups. Each inferred body gets its own set of generated globals.
 class GlobalScope : public ScopeInternal {
   std::set<Symbol *> transient, hidden;
+  std::vector<Symbol *> hidden_data;
 
   bool visible(const SymbolEntry &entry) const {
-    return !hidden.count(entry.getSymbol());
+    auto *symbol = entry.getSymbol();
+    return !hidden.count(symbol) && (!hide_prepopulated || !prepopulated_data.count(symbol));
   }
   template<class Score>
   SymbolEntry *findVisible(const Address &addr, const Address &usepoint, Score score) const {
@@ -1164,12 +1172,17 @@ class GlobalScope : public ScopeInternal {
 
 public:
   explicit GlobalScope(Architecture *arch) : ScopeInternal(0, "", arch) {}
+  std::set<const Symbol *> prepopulated_data;
+  bool hide_prepopulated = false;
   bool capture_globals = false;
   std::set<uint64_t> *function_lookups = nullptr;
   struct Capture {
     GlobalScope &scope;
-    explicit Capture(GlobalScope &scope) : scope(scope) { scope.capture_globals = true; }
-    ~Capture() { scope.capture_globals = false; }
+    bool previous;
+    explicit Capture(GlobalScope &scope) : scope(scope), previous(scope.capture_globals) {
+      scope.capture_globals = true;
+    }
+    ~Capture() { scope.capture_globals = previous; }
   };
 
   SymbolEntry *addSymbol(const std::string &name, Datatype *type, const Address &addr,
@@ -1186,12 +1199,46 @@ public:
   void dropTransient() {
     while (!transient.empty()) removeSymbol(*transient.begin());
   }
+  bool hideConflictingData(const Address &at, int4 size, bool forbid_string) {
+    if (prepopulated_data.empty()) return false;
+    const auto *map = maptable[at.getSpace()->getIndex()];
+    if (!map) return false;
+    const auto start = at.getOffset();
+    const auto last = start + size - 1;
+    bool changed = false;
+    for (auto it = map->find_overlap(start, last); it != map->end(); ++it) {
+      const auto &entry = *it;
+      const auto first = entry.getAddr().getOffset();
+      if (first > last) break;
+      auto *symbol = entry.getSymbol();
+      if (entry.getLast() < start || !prepopulated_data.count(symbol)) continue;
+      const bool string_conflict = forbid_string && symbol->getType()->getMetatype() == TYPE_ARRAY;
+      if ((!string_conflict && first <= start && entry.getLast() >= last) ||
+          !hidden.insert(symbol).second) continue;
+      // Let the request install a wider symbol, including one with the same name.
+      nametree.erase(symbol);
+      hidden_data.push_back(symbol);
+      changed = true;
+    }
+    return changed;
+  }
+  void restoreData() {
+    for (auto *symbol : hidden_data) {
+      nametree.insert(symbol);
+      hidden.erase(symbol);
+    }
+    hidden_data.clear();
+  }
   struct Scratch {
     GlobalScope &scope;
     std::set<Symbol *> saved;
     bool active;
-    explicit Scratch(GlobalScope &scope, bool active) : scope(scope), active(active) {
+    bool previously_hidden;
+    explicit Scratch(GlobalScope &scope, bool active)
+        : scope(scope), active(active), previously_hidden(scope.hide_prepopulated) {
       if (!active) return;
+      // Callee inference still builds its own view of generated globals.
+      scope.hide_prepopulated = true;
       saved.swap(scope.transient);
       for (auto *symbol : saved) {
         scope.hidden.insert(symbol);
@@ -1206,6 +1253,7 @@ public:
         scope.hidden.erase(symbol);
       }
       saved.swap(scope.transient);
+      scope.hide_prepopulated = previously_hidden;
     }
   };
   Funcdata *findFunction(const Address &addr) const override {
@@ -1900,6 +1948,8 @@ public:
   // Data symbols added for the current request; dropped when it ends, so output is
   // a function of the image and the request, never of request order.
   std::vector<Symbol *> data_symbols;
+  std::set<const Symbol *> referenced_data;
+  uint64_t header_end = 0;
   // Go and Rust keep strings as (pointer, length) pairs packed without terminators, so a
   // NUL-terminated scan runs on through neighbouring strings. Name such data, never print it.
   bool counted_strings = false;
@@ -1910,6 +1960,97 @@ public:
     bool text_pointer = false;
     bool structured_pointer = false;
   };
+  struct DataSymbolSpec {
+    std::string name;
+    int4 size;
+    bool typed_string;
+    bool wide_string;
+  };
+
+  DataSymbolSpec describeDataSymbol(uint64_t address, const DataReference &ref,
+                                    const StringLiteral *literal) {
+    int4 size = std::max<int4>(ref.size, 1);
+    if (literal) {
+      if (!counted_strings) size = int4((literal->chars + 1) * (literal->wide ? 2 : 1));
+      return {std::string(literal->wide ? "u_" : "s_") + literal->label + "_" + hexAddress(address),
+              size, !counted_strings, literal->wide};
+    }
+    std::string target = "DAT";
+    const auto [bytes, available] = arch.image().bytesAt(address);
+    const int width = ptr();
+    if ((ref.size == width || ref.size == 0) && address % width == 0 && available >= size_t(width)) {
+      uint64_t value = 0;
+      for (int i = width - 1; i >= 0; --i) value = (value << 8) | bytes[i];
+      if (arch.image().executable(value)) {
+        target = "PTR_FUN";
+        size = width;
+      } else if (arch.image().mapped(value)) {
+        size = width;
+        StringLiteral pointee;
+        target = detectString(arch.image(), value, pointee)
+                   ? std::string("PTR_") + (pointee.wide ? "u_" : "s_") + pointee.label
+                   : "PTR_DAT";
+      }
+    }
+    return {target + "_" + hexAddress(address), size, false, false};
+  }
+
+  Symbol *addDataSymbol(const Address &at, const DataSymbolSpec &spec) {
+    Datatype *type;
+    if (spec.typed_string) {
+      const int4 width = spec.wide_string ? 2 : 1;
+      type = arch.types->getTypeArray(spec.size / width, arch.types->getTypeChar(width));
+    } else {
+      type = arch.types->getBase(spec.size, TYPE_UNKNOWN);
+    }
+    auto &scope = arch.globals();
+    auto *entry = scope.addSymbol(spec.name, type, at, Address());
+    if (!entry) return nullptr;
+    scope.setAttribute(entry->getSymbol(), Varnode::namelock | (spec.typed_string
+      ? Varnode::typelock | (arch.symboltab->getProperty(at) & Varnode::readonly) : 0));
+    return entry->getSymbol();
+  }
+
+  void prepopulateDataSymbols(rust::Slice<const DataSymbolReference> refs) {
+    // Generated session symbols have their own bound, leaving the explicit and
+    // request-local symbol budget available even for large images.
+    constexpr size_t max_prepopulated = 25000;
+    auto &scope = arch.globals();
+    auto &image = arch.image();
+    auto *space = arch.getDefaultCodeSpace();
+    uint64_t blocked_until = 0;
+    for (auto it = refs.begin(); it != refs.end() && scope.prepopulated_data.size() < max_prepopulated; ++it) {
+      const auto address = it->address;
+      const Address at(space, address);
+      if (address < blocked_until || address == 0 || it->size > uint32_t(std::numeric_limits<int4>::max()) ||
+          (!it->size && !it->address_taken) || !image.mapped(address) || image.executable(address) ||
+          scope.findOverlap(at, 1)) continue;
+      const DataReference ref{int4(it->size), it->address_taken, it->written};
+      // The width of an address-taken writable object depends on how the
+      // function uses its pointer. A one-byte label can shadow a larger access.
+      if (ref.address_taken && !(arch.symboltab->getProperty(at) & Varnode::readonly)) continue;
+      StringLiteral literal;
+      const bool is_string = ref.address_taken && detectString(image, address, literal);
+      // Short strings still need per-function evidence of a character pointer.
+      if (is_string && (ref.written || literal.chars < 4)) continue;
+      const auto spec = describeDataSymbol(address, ref, is_string ? &literal : nullptr);
+      if (address > UINT64_MAX - uint64_t(spec.size) || image.bytesAt(address).second < size_t(spec.size)) continue;
+      const auto end = address + spec.size;
+      if (it + 1 != refs.end() && (it + 1)->address < end) {
+        // Neither the enclosing symbol nor an interior label should take
+        // precedence over the request's view of overlapping data.
+        blocked_until = end;
+        continue;
+      }
+      // Ghidra can split wide instructions into several globals. Mixed-width
+      // storage or a direct access plus an address use may also have a
+      // different size in each function.
+      if (it->mixed_sizes || ref.size > ptr() || (ref.size && ref.address_taken)) continue;
+      if (scope.findOverlap(at, spec.size)) continue;
+      if (auto *symbol = addDataSymbol(at, spec)) scope.prepopulated_data.insert(symbol);
+    }
+  }
+
   /// Name the data \p fd's finished analysis touched. Returns true if the global symbols changed,
   /// which leaves that analysis stale: the caller analyzes again.
   bool addDataSymbols(Funcdata *fd) {
@@ -1927,9 +2068,10 @@ public:
       StringLiteral literal;
       return detectString(image, address, literal) && (literal.chars >= 4 || byte_pointer);
     };
-    for (auto it = fd->beginLoc(); it != fd->endLoc() && refs.size() < 4096; ++it) {
+    const auto globals_end = fd->endLoc(space);
+    for (auto it = fd->beginLoc(space); it != globals_end && refs.size() < 4096; ++it) {
       const Varnode *vn = *it;
-      if (vn->getSpace() != space || vn->isFree() || vn->isAnnotation()) continue;
+      if (vn->isFree() || vn->isAnnotation()) continue;
       if (!data(vn->getOffset())) continue;
       auto &ref = refs[vn->getOffset()];
       ref.size = std::max(ref.size, vn->getSize());
@@ -1950,14 +2092,19 @@ public:
            pointee->getMetatype() == TYPE_UINT || pointee->getMetatype() == TYPE_UNKNOWN)));
         if (!data(vn->getOffset(), byte_pointer)) continue;
         const bool access = slot == 1 && (op->code() == CPUI_LOAD || op->code() == CPUI_STORE);
-        auto &ref = refs[vn->getOffset()];
         if (access) {
+          auto &ref = refs[vn->getOffset()];
           const int4 size = op->code() == CPUI_LOAD ? op->getOut()->getSize() : op->getIn(2)->getSize();
           ref.size = std::max(ref.size, size);
           ref.written |= op->code() == CPUI_STORE;
         } else {
           // Zero is a null pointer even when a relocatable image maps its header at zero.
           if (vn->getOffset() == 0) continue;
+          // In a Mach-O mapped at zero, ordinary scalars also happen to fall
+          // in the load commands. Require a pointer or a known symbol there.
+          if (vn->getOffset() < header_end && !pointee &&
+              !scope->queryContainer(Address(space, vn->getOffset()), 1, Address())) continue;
+          auto &ref = refs[vn->getOffset()];
           ref.address_taken = true;
           ref.text_pointer |= byte_pointer;
           ref.structured_pointer |= pointee && (pointee->getMetatype() == TYPE_STRUCT ||
@@ -1968,78 +2115,56 @@ public:
     uint64_t covered_until = 0;
     // Removing a placeholder frees a symbol the finished analysis still points at, so the
     // caller must analyze again whenever one was removed, even if nothing replaced it.
-    bool added = false;
-    bool removed = false;
+    bool changed = false;
+    // A folded or merged access can be wider than the static instruction's
+    // access. Use the request-local width in that case.
+    for (const auto &[address, ref] : refs) {
+      const bool forbid_string = ref.structured_pointer || ref.written;
+      if (ref.size || forbid_string)
+        changed |= scope->hideConflictingData(Address(space, address), std::max<int4>(ref.size, 1), forbid_string);
+    }
     for (const auto &[address, ref] : refs) {
       if (address < covered_until) continue;
       // The first pass names untouched globals with engine default names such as `uRam...`;
       // those are placeholders to replace. Anything else (an import, a function) is kept.
-      const auto occupied = [&](uint64_t at, bool replace) {
+      const auto occupied = [&](uint64_t at) {
         for (int guard = 0; guard < 8; ++guard) {
           auto *found = scope->queryContainer(Address(space, at), 1, Address());
           if (!found) return false;
-          if (!replace || !scope->isTransient(found->getSymbol())) return true;
-          scope->removeSymbol(found->getSymbol());
-          removed = true;
+          auto *symbol = found->getSymbol();
+          if (!scope->isTransient(symbol)) {
+            if (scope->prepopulated_data.count(symbol)) referenced_data.insert(symbol);
+            return true;
+          }
+          scope->removeSymbol(symbol);
+          changed = true;
         }
         return true;
       };
-      if (occupied(address, true)) continue;
+      if (occupied(address)) continue;
       StringLiteral literal;
       // A short printable prefix is common in sizes and pointers. Require a character
       // pointer for short strings, and never reinterpret a typed structure as text.
       const bool is_string = ref.address_taken && !ref.written && !ref.structured_pointer &&
         detectString(image, address, literal) && (literal.chars >= 4 || ref.text_pointer);
-      int4 size = std::max<int4>(ref.size, 1);
-      std::string name;
-      Datatype *type = nullptr;
-      if (is_string && counted_strings) {
-        // The terminator is not the string's end here: keep the label, leave the bytes untyped.
-        name = std::string(literal.wide ? "u_" : "s_") + literal.label + "_" + hexAddress(address);
-        type = arch.types->getBase(size, TYPE_UNKNOWN);
-      } else if (is_string) {
-        name = std::string(literal.wide ? "u_" : "s_") + literal.label + "_" + hexAddress(address);
-        size = int4((literal.chars + 1) * (literal.wide ? 2 : 1));
-        type = arch.types->getTypeArray(int4(literal.chars + 1), arch.types->getTypeChar(literal.wide ? 2 : 1));
-      } else {
-        std::string target = "DAT";
-        std::string label;
-        const auto [bytes, available] = image.bytesAt(address);
-        const int width = ptr();
-        if ((ref.size == width || ref.size == 0) && address % width == 0 && available >= size_t(width)) {
-          uint64_t value = 0;
-          for (int i = width - 1; i >= 0; --i) value = (value << 8) | bytes[i];
-          if (image.executable(value)) {
-            target = "PTR_FUN";
-            size = width;
-          } else if (image.mapped(value)) {
-            size = width;
-            StringLiteral pointee;
-            target = detectString(image, value, pointee)
-                         ? std::string("PTR_") + (pointee.wide ? "u_" : "s_") + pointee.label
-                         : "PTR_DAT";
-          }
-        }
-        name = target + "_" + hexAddress(address);
-        type = arch.types->getBase(size, TYPE_UNKNOWN);
-      }
-      if (address > UINT64_MAX - uint64_t(size) || occupied(address + size - 1, true))
+      const auto spec = describeDataSymbol(address, ref, is_string ? &literal : nullptr);
+      if (address > UINT64_MAX - uint64_t(spec.size) || occupied(address + spec.size - 1))
         continue;
       if (++symbols > 100000) throw std::runtime_error("symbol limit exceeded");
-      auto *entry = scope->addSymbol(name, type, Address(space, address), Address());
-      if (!entry) continue;
-      scope->setAttribute(entry->getSymbol(), Varnode::namelock | (is_string && !counted_strings ? Varnode::typelock |
-        (arch.symboltab->getProperty(Address(space, address)) & Varnode::readonly) : 0));
-      data_symbols.push_back(entry->getSymbol());
-      covered_until = address + size;
-      added = true;
+      auto *symbol = addDataSymbol(Address(space, address), spec);
+      if (!symbol) continue;
+      data_symbols.push_back(symbol);
+      covered_until = address + spec.size;
+      changed = true;
     }
-    return added || removed;
+    return changed;
   }
   void dropDataSymbols() {
     symbols -= std::min(symbols, data_symbols.size());
     data_symbols.clear();
+    referenced_data.clear();
     arch.globals().dropTransient();
+    arch.globals().restoreData();
   }
   std::set<uint64_t> directTargets(Funcdata *caller) {
     std::set<uint64_t> targets;
@@ -3383,6 +3508,14 @@ void Session::set_counted_strings(bool enabled) {
     impl->counted_strings = enabled;
   });
 }
+void Session::prepopulate_data_symbols(rust::Slice<const DataSymbolReference> refs, uint64_t header_end) {
+  std::lock_guard<std::mutex> lock(engine_mutex);
+  checked([&] {
+    impl->ready();
+    impl->header_end = header_end;
+    impl->prepopulateDataSymbols(refs);
+  });
+}
 void Session::set_linux_syscalls(bool enabled) {
   std::lock_guard<std::mutex> lock(engine_mutex);
   checked([&] {
@@ -4494,7 +4627,7 @@ NativeOutput Session::decompile(uint64_t address, uint32_t timeout_ms, uint32_t 
       bool inference_finished = false;
       double early_inference_ms = 0;
       const auto forwarder = impl->variadic_forwarders.find(address);
-      // The symbols are not part of the supplied facts: they live for this request only.
+      // Only newly discovered, request-local symbols need another pass.
       if (enrich && result >= 0 && impl->addDataSymbols(fd)) {
         // Keep the data-first pass for call discovery and for return heuristics
         // that read the data-typed caller. Fixed x64 callers with no return hint
@@ -4648,8 +4781,10 @@ NativeOutput Session::decompile(uint64_t address, uint32_t timeout_ms, uint32_t 
       }
       for (auto *comment : repeated_comments) arch.commentdb->deleteComment(comment);
       impl->nameArgumentLocals(fd);
-      static_cast<StringPrintC *>(arch.print)->writable_literals = false;
-      static_cast<StringPrintC *>(arch.print)->unknown_types = false;
+      auto *printer = static_cast<StringPrintC *>(arch.print);
+      printer->writable_literals = false;
+      printer->unknown_types = false;
+      printer->printed_globals.clear();
       OutputBuffer buffer;
       NativeOutput response;
       response.initial_ms = initial_ms;
@@ -4800,9 +4935,18 @@ NativeOutput Session::decompile(uint64_t address, uint32_t timeout_ms, uint32_t 
       // The type the analysis settled on for each data symbol, so a consumer that declares the
       // symbols (the self-contained unit) need not guess it from the text: the first typed
       // varnode at the symbol's address, in location order.
-      for (auto *symbol : impl->data_symbols) {
+      auto &referenced_data = impl->referenced_data;
+      for (const auto *symbol : printer->printed_globals)
+        if (arch.globals().prepopulated_data.count(symbol)) referenced_data.insert(symbol);
+      printer->printed_globals.clear();
+      referenced_data.insert(impl->data_symbols.begin(), impl->data_symbols.end());
+      std::map<uint64_t, const Symbol *> globals_by_address;
+      for (const auto *symbol : referenced_data) {
+        if (auto *entry = symbol->getFirstWholeMap())
+          globals_by_address.emplace(entry->getAddr().getOffset(), symbol);
+      }
+      for (const auto &[global_address, symbol] : globals_by_address) {
         const SymbolEntry *entry = symbol->getFirstWholeMap();
-        if (!entry) throw std::runtime_error("data symbol " + symbol->getName() + " has no mapping");
         const Address at = entry->getAddr();
         const Datatype *type = nullptr;
         for (auto it = fd->beginLoc(at); it != fd->endLoc() && (*it)->getAddr() == at; ++it) {
@@ -4815,7 +4959,7 @@ NativeOutput Session::decompile(uint64_t address, uint32_t timeout_ms, uint32_t 
         }
         NativeGlobal global;
         global.name = symbol->getName();
-        global.address = at.getOffset();
+        global.address = global_address;
         global.size = uint32_t(type ? type->getSize() : entry->getSize());
         switch (type ? type->getMetatype() : TYPE_UNKNOWN) {
         case TYPE_FLOAT: global.kind = "float"; break;
