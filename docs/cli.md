@@ -105,6 +105,10 @@ Mach-O is detected automatically (or forced with `-f macho`), for thin or univer
 3. `settled`: all ordinary attempts have finished. Consumers can build indexes and enable reports now.
 4. Deferred retry results, followed by `done`. A later record replaces an earlier record for the same address. Retries can discover additional callees after `settled`.
 
-The default retry policy is deferred, capped at 16 resource retries per image. With `--jobs N`, ordinary workers finish first, then up to N retry processes run concurrently using the same recovery snapshot. The longer limits are 60 seconds per phase (at most 120 seconds overall), 100,000 instructions and 200,000,000 work units. `--no-resource-retry` leaves the pending records in the completed stream. An explicit `--decompile-function ADDRESS --resource-retry --json` retries one function with these limits and includes line mappings and stack symbols.
+On native builds, `--decompile-all` uses up to eight available cores when native recovery finds at least 16 functions. Smaller batches run in-process by default. Use `--jobs 1` for serial decompilation or `--jobs N` to set a worker limit explicitly, capped at 16 and the available cores. With multiple workers, function records stream as they finish.
+
+`--shard INDEX/COUNT` assigns the largest recovered functions first, by instruction count, to the lightest shard. Every shard lists the full inventory, and the shards collectively cover it once. Consumers deduplicate by address because shards can discover the same additional callee.
+
+The default retry policy is deferred, capped at 16 resource retries per image. In a parallel run, ordinary workers finish first, then retries run concurrently within the same worker limit and use the same recovery snapshot. The longer limits are 60 seconds per phase (at most 120 seconds overall), 100,000 instructions and 200,000,000 work units. `--no-resource-retry` leaves the pending records in the completed stream. An explicit `--decompile-function ADDRESS --resource-retry --json` retries one function with these limits and includes line mappings and stack symbols.
 
 Records carry `ms` by default; `timings` needs `--timing`. Older streams without `settled` can use `done` as the readiness signal. The library side of the stream is in [Decompiler design](decompiler-design.md#batch-stream).

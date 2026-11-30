@@ -8,7 +8,9 @@ use crate::extract::recovery::Analysis;
 use crate::packing::Packing;
 use crate::parallel::Jobs;
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
+use std::path::Path;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod cache;
@@ -126,28 +128,62 @@ pub fn decompile_all_with_signature_jobs(
     signature_jobs: Jobs,
     emit: impl FnMut(BatchEvent) -> Result<(), DecompileError>,
 ) -> Result<(), DecompileError> {
-    decompile_all_impl(bytes, options, None, signature_jobs, emit)
+    decompile_all_impl(bytes, options, Recovery::InProcess, signature_jobs, emit).map(|_| ())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 /// Use the invocation-local recovery snapshot created by `prepare_decompile_all`.
+#[cfg(not(target_arch = "wasm32"))]
 #[doc(hidden)]
 pub fn decompile_all_cached(
     bytes: &[u8],
     options: &BatchOptions,
-    path: &std::path::Path,
+    path: &Path,
     emit: impl FnMut(BatchEvent) -> Result<(), DecompileError>,
 ) -> Result<(), DecompileError> {
-    decompile_all_impl(bytes, options, Some(path), Jobs::SERIAL, emit)
+    decompile_all_impl(bytes, options, Recovery::Cached(path), Jobs::SERIAL, emit).map(|_| ())
+}
+
+/// Write a recovery snapshot when there is enough native work for multiple processes.
+/// Returns the recovered function count for worker dispatch, or emits the batch in-process.
+#[cfg(not(target_arch = "wasm32"))]
+#[doc(hidden)]
+pub fn decompile_all_or_prepare_workers(
+    bytes: &[u8],
+    options: &BatchOptions,
+    cache: &Path,
+    min_functions: usize,
+    signature_jobs: Jobs,
+    emit: impl FnMut(BatchEvent) -> Result<(), DecompileError>,
+) -> Result<Option<usize>, DecompileError> {
+    decompile_all_impl(
+        bytes,
+        options,
+        Recovery::PrepareWorkers {
+            cache,
+            min_functions,
+        },
+        signature_jobs,
+        emit,
+    )
+}
+
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+enum Recovery<'a> {
+    InProcess,
+    Cached(&'a Path),
+    PrepareWorkers {
+        cache: &'a Path,
+        min_functions: usize,
+    },
 }
 
 fn decompile_all_impl(
     bytes: &[u8],
     options: &BatchOptions,
-    cached: Option<&std::path::Path>,
+    recovery: Recovery<'_>,
     signature_jobs: Jobs,
     mut emit: impl FnMut(BatchEvent) -> Result<(), DecompileError>,
-) -> Result<(), DecompileError> {
+) -> Result<Option<usize>, DecompileError> {
     let repaired = crate::extract::elf::without_corrupt_section_headers(bytes);
     let bytes = repaired.as_deref().unwrap_or(bytes);
     let shard = options.shard;
@@ -155,22 +191,36 @@ fn decompile_all_impl(
     if options.format == Format::Dotnet
         || (options.format == Format::Auto && crate::extract::dotnet::looks_like_dotnet_pe(bytes))
     {
-        return emit_managed_methods(bytes, options, &mut emit);
+        return emit_managed_methods(bytes, options, &mut emit).map(|()| None);
     }
     if matches!(options.format, Format::Auto | Format::Elf) {
         if let Some(cpu) = unsupported_elf_cpu(bytes) {
-            return emit_data_only_elf(bytes, cpu, &mut emit);
+            return emit_data_only_elf(bytes, cpu, &mut emit).map(|()| None);
         }
     }
     // The listed analysis can be the compatibility one, which keeps few of the native seeds.
-    let (mut session, analysis, rejected, native_seeds) = match cached {
+    let (mut session, analysis, rejected, native_seeds) = match recovery {
         #[cfg(not(target_arch = "wasm32"))]
-        Some(path) => {
+        Recovery::Cached(path) => {
             let (session, analysis, rejected) = cache::open(bytes, options, path)?;
             (session, analysis, rejected, None)
         }
         _ => {
-            let (mut session, native) = options.open_with_signature_jobs(bytes, signature_jobs)?;
+            let started = std::time::Instant::now();
+            let (facts, native) = options.prepare(bytes, signature_jobs)?;
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Recovery::PrepareWorkers {
+                cache,
+                min_functions,
+            } = recovery
+            {
+                let function_count = native.functions.len();
+                if function_count >= min_functions {
+                    cache::write(bytes, options, cache, native, facts)?;
+                    return Ok(Some(function_count));
+                }
+            }
+            let mut session = facts.open_timed(&native, started)?;
             let native_seeds = options.evidence.then(|| native.seeds.clone());
             let (analysis, rejected) = selection::select_analysis(bytes, native, &mut session);
             (session, analysis, rejected, native_seeds)
@@ -203,13 +253,26 @@ fn decompile_all_impl(
     // Cap on callees found only through decompiled text, so a pathological image stays bounded.
     const MAX_EXTRA: usize = 2000;
     let mut seen: std::collections::BTreeSet<u64> = addresses.iter().copied().collect();
-    let (shard_index, shard_count) = shard.unwrap_or((0, 1));
-    let mut queue: std::collections::VecDeque<u64> = addresses
-        .into_iter()
-        .enumerate()
-        .filter(|(position, _)| position % shard_count == shard_index)
-        .map(|(_, address)| address)
-        .collect();
+    let mut queue: VecDeque<u64> = match shard {
+        Some((index, count)) if count > 1 => {
+            let weighted = addresses
+                .into_iter()
+                .map(|address| {
+                    let weight = analysis.functions.get(&address).map_or(1, |function| {
+                        function
+                            .blocks
+                            .iter()
+                            .map(|block| block.insns.len())
+                            .sum::<usize>()
+                            .max(1)
+                    });
+                    (weight, address)
+                })
+                .collect();
+            balanced_shard(weighted, index, count).into()
+        }
+        _ => addresses.into(),
+    };
     let mut deferred = match &options.retry {
         RetryPolicy::Only(addresses) => {
             queue.clear();
@@ -258,9 +321,9 @@ fn decompile_all_impl(
             rebuilds += 1;
             let began = std::time::Instant::now();
             drop(session);
-            session = match cached {
+            session = match recovery {
                 #[cfg(not(target_arch = "wasm32"))]
-                Some(path) => cache::open(bytes, options, path)?.0,
+                Recovery::Cached(path) => cache::open(bytes, options, path)?.0,
                 _ => options.open(bytes)?.0,
             };
             rebuild_time += began.elapsed();
@@ -387,7 +450,31 @@ fn decompile_all_impl(
     }
     emit(BatchEvent::Done {
         warnings: session.warnings().to_vec(),
-    })
+    })?;
+    Ok(None)
+}
+
+/// Place the largest functions first on the lightest shard. Positive weights mean that
+/// only the first `weighted.len()` shards can receive work, even for a very large `count`.
+fn balanced_shard(mut weighted: Vec<(usize, u64)>, index: usize, count: usize) -> Vec<u64> {
+    let active = count.min(weighted.len());
+    if index >= active {
+        return Vec::new();
+    }
+    weighted.sort_unstable_by_key(|&(weight, address)| (Reverse(weight), address));
+    let mut loads: BinaryHeap<_> = (0..active).map(|shard| Reverse((0, shard))).collect();
+    let mut addresses = Vec::new();
+    for (weight, address) in weighted {
+        if let Some(mut load) = loads.peek_mut() {
+            let Reverse((total, shard)) = *load;
+            if shard == index {
+                addresses.push(address);
+            }
+            *load = Reverse((total + weight, shard));
+        }
+    }
+    addresses.sort_unstable();
+    addresses
 }
 
 fn discover_callees(text: &str) -> Option<Vec<u64>> {
@@ -403,4 +490,42 @@ fn discover_callees(text: &str) -> Option<Vec<u64>> {
         }
     }
     (!found.is_empty()).then_some(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::balanced_shard;
+
+    #[test]
+    fn balanced_shards_partition_the_inventory() {
+        let weighted = vec![(2, 0x10), (8, 0x20), (1, 0x30), (8, 0x40), (3, 0x50)];
+        for count in [1, 2, 3, 8] {
+            let mut addresses: Vec<_> = (0..count)
+                .flat_map(|index| balanced_shard(weighted.clone(), index, count))
+                .collect();
+            addresses.sort_unstable();
+            assert_eq!(addresses, [0x10, 0x20, 0x30, 0x40, 0x50]);
+        }
+        assert!(balanced_shard(Vec::new(), 0, 8).is_empty());
+        assert!(balanced_shard(weighted, usize::MAX - 1, usize::MAX).is_empty());
+    }
+
+    #[test]
+    fn balanced_shards_spread_heavy_functions_and_break_ties_deterministically() {
+        // Round-robin would put all three heavy functions on shard zero.
+        let weighted = vec![
+            (20, 0x10),
+            (1, 0x20),
+            (1, 0x30),
+            (20, 0x40),
+            (1, 0x50),
+            (1, 0x60),
+            (20, 0x70),
+        ];
+        for input in [weighted.clone(), weighted.into_iter().rev().collect()] {
+            assert_eq!(balanced_shard(input.clone(), 0, 3), [0x10, 0x20, 0x60]);
+            assert_eq!(balanced_shard(input.clone(), 1, 3), [0x30, 0x40]);
+            assert_eq!(balanced_shard(input, 2, 3), [0x50, 0x70]);
+        }
+    }
 }

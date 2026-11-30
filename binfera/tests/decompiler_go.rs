@@ -1,7 +1,9 @@
 #![cfg(feature = "decompiler")]
 //! Go programs: names from the function table, Go's calling conventions, standard library
 //! signatures from Ghidra's API snapshots, and the goroutine register.
-use binfera::decompiler::DecompilerSession;
+use binfera::decompiler::{
+    decompile_all, BatchEvent, BatchOptions, DecompileError, DecompilerSession,
+};
 use binfera::extract::image::LoadedImage;
 
 /// Go 1.27, Windows x86-64, the register ABI; source and build command beside it.
@@ -96,6 +98,28 @@ fn register_abi_names_signatures_and_goroutine() -> anyhow::Result<()> {
             .text,
         output.text
     );
+    Ok(())
+}
+
+#[test]
+fn earlier_batch_functions_do_not_change_global_labels() -> anyhow::Result<()> {
+    let address = entry(REGISTER_ABI, "runtime.mallocgcSmallScanHeader")?;
+    let isolated = DecompilerSession::from_bytes(REGISTER_ABI)?.decompile_function(address)?;
+    let mut batch = None;
+    let result = decompile_all(REGISTER_ABI, &BatchOptions::default(), |event| {
+        if let BatchEvent::Function(record) = event {
+            if record.address == address {
+                batch = Some(record);
+                return Err(DecompileError::Output("captured target function".into()));
+            }
+        }
+        Ok(())
+    });
+    assert!(matches!(result, Err(DecompileError::Output(_))));
+    let batch = batch.ok_or_else(|| anyhow::anyhow!("batch did not reach the target function"))?;
+    assert_eq!(batch.text.as_deref(), Some(isolated.text.as_str()));
+    assert_eq!(batch.warnings, Some(isolated.warnings));
+    assert_eq!(batch.notes, Some(isolated.notes));
     Ok(())
 }
 

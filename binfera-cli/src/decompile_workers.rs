@@ -1,6 +1,6 @@
 //! Process isolation for the native engine, with recovery performed by the parent.
-use super::{decompile_error, Cli, CliError, E_CORRUPT_FILE};
-use binfera::decompiler::{prepare_decompile_all_with_signature_jobs, BatchOptions};
+use super::{decompile_error, write_batch_event, Cli, CliError, E_CORRUPT_FILE};
+use binfera::decompiler::{decompile_all_or_prepare_workers, BatchOptions};
 use binfera::parallel::Jobs;
 use clap::ValueEnum;
 use serde_json::Value;
@@ -109,31 +109,34 @@ pub(super) fn run(
     cli: &Cli,
     options: &BatchOptions,
     signature_jobs: Jobs,
-) -> Result<bool, CliError> {
-    if cli.shard.is_some() {
-        return Err(error(
-            "--jobs greater than 1 cannot be combined with --shard",
-        ));
-    }
+    jobs: usize,
+    out: &mut impl Write,
+) -> Result<(), CliError> {
     let directory = tempfile::Builder::new()
         .prefix(&format!("binfera-decompile-{}-", std::process::id()))
         .tempdir()
         .map_err(error)?;
     let cache = directory.path().join("recovery.bin");
     let started = std::time::Instant::now();
-    if !prepare_decompile_all_with_signature_jobs(bytes, options, &cache, signature_jobs)
-        .map_err(decompile_error)?
-    {
-        return Ok(false);
-    }
+    // Starting a worker pool roughly doubled the warm runtime of the eight-function
+    // fixtures DLL. Keep small batches in-process unless the caller opts into workers.
+    let min_functions = if cli.jobs.is_some() { 2 } else { 16 };
+    let Some(function_count) = decompile_all_or_prepare_workers(
+        bytes,
+        options,
+        &cache,
+        min_functions,
+        signature_jobs,
+        |event| write_batch_event(out, event, cli.timing),
+    )
+    .map_err(decompile_error)?
+    else {
+        return Ok(());
+    };
+    let jobs = jobs.min(function_count);
     let input = directory.path().join("input.bin");
     std::fs::write(&input, bytes).map_err(error)?;
     let executable = std::env::current_exe().map_err(error)?;
-    let jobs = cli
-        .jobs
-        .map_or(1, |jobs| jobs.get())
-        .min(binfera::parallel::Jobs::available().get())
-        .min(16);
     if cli.timing {
         eprintln!(
             "Decompile preparation: {:.3}s; persistent workers: {jobs}; recovery prepared once",
@@ -157,6 +160,9 @@ pub(super) fn run(
             .arg(&cli.arch)
             .arg("--os")
             .arg(&cli.os);
+        if let Some(limit) = cli.max_instructions {
+            command.arg("--max-instructions").arg(limit.to_string());
+        }
         if cli.timing {
             command.arg("--timing");
         }
@@ -172,7 +178,6 @@ pub(super) fn run(
             worker
         })
         .collect();
-    let mut out = std::io::stdout().lock();
     let mut start: Option<Value> = None;
     let mut warnings = BTreeSet::new();
     let mut seen = BTreeSet::new();
@@ -186,7 +191,7 @@ pub(super) fn run(
                         return Err(error("worker function inventories disagree"));
                     }
                 } else {
-                    emit(&mut out, &event)?;
+                    emit(out, &event)?;
                     start = Some(event);
                 }
             }
@@ -200,13 +205,13 @@ pub(super) fn run(
                 if event["retry_pending"] == true {
                     // Different shards can discover the same supporting callee.
                     if deferred.insert(address) {
-                        emit(&mut out, &event)?;
+                        emit(out, &event)?;
                     }
                 } else if event["text"].as_str().is_some() && event["error"].is_null() {
                     deferred.remove(&address);
                     failed.remove(&address);
                     seen.insert(address);
-                    emit(&mut out, &event)?;
+                    emit(out, &event)?;
                 } else {
                     failed.insert(address, event);
                 }
@@ -226,10 +231,10 @@ pub(super) fn run(
     }
     for (address, event) in failed {
         if !deferred.contains(&address) {
-            emit(&mut out, &event)?;
+            emit(out, &event)?;
         }
     }
-    emit(&mut out, &serde_json::json!({"type":"settled"}))?;
+    emit(out, &serde_json::json!({"type":"settled"}))?;
     if !cli.no_resource_retry {
         // The retry cap applies to the image, independently of its shard count.
         let retries = deferred
@@ -254,7 +259,7 @@ pub(super) fn run(
                         if event["retry_pending"] != true {
                             seen.insert(address);
                         }
-                        emit(&mut out, &event)?;
+                        emit(out, &event)?;
                     }
                 }
                 Some("done") => {
@@ -268,8 +273,8 @@ pub(super) fn run(
         })?;
     }
     emit(
-        &mut out,
+        out,
         &serde_json::json!({"type":"done", "warnings":warnings}),
     )?;
-    Ok(true)
+    Ok(())
 }

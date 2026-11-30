@@ -472,7 +472,7 @@ fn start_evidence_reports_unwind_rows_and_their_chains() -> anyhow::Result<()> {
     let start = |evidence| -> anyhow::Result<_> {
         let mut first = None;
         let options = BatchOptions {
-            shard: Some((0, 65536)),
+            shard: Some((65535, 65536)),
             evidence,
             ..Default::default()
         };
@@ -521,7 +521,7 @@ fn start_evidence_reports_unwind_rows_and_their_chains() -> anyhow::Result<()> {
 fn batch_lists_no_block_inside_an_unwind_row() -> anyhow::Result<()> {
     let bytes = include_bytes!("../../tests/testfiles/03b236b23b1ec37c663527c1f53af3fe.dll_");
     let options = BatchOptions {
-        shard: Some((0, 65536)),
+        shard: Some((65535, 65536)),
         ..Default::default()
     };
     let mut start = None;
