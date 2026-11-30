@@ -9,6 +9,7 @@ mod code_origin;
 mod engine;
 mod rpc;
 mod tools;
+mod worker;
 
 pub use engine::Engine;
 use std::path::PathBuf;

@@ -34,7 +34,7 @@ pub use batch::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use batch::{
     decompile_all_cached, decompile_all_or_prepare_workers, prepare_decompile_all,
-    prepare_decompile_all_with_signature_jobs,
+    prepare_decompile_all_with_signature_jobs, OnDemandDecompiler,
 };
 
 mod code_pointer_slots;

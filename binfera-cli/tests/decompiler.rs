@@ -229,3 +229,75 @@ fn image_metadata_is_available_without_rules_or_the_decompiler(
     assert!(json["regions"].as_array().is_some_and(|r| !r.is_empty()));
     Ok(())
 }
+
+#[cfg(feature = "decompiler")]
+#[test]
+fn serve_emits_batch_records_for_sequential_requests_and_exits_at_eof() {
+    use binfera::decompiler::{prepare_decompile_all, BatchOptions};
+    use serde_json::{json, Value};
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+
+    let temp = tempfile::tempdir().unwrap();
+    let snapshot = temp.path().join("recovery.bin");
+    let options = BatchOptions {
+        arch: Some("auto".into()),
+        os: Some("auto".into()),
+        ..BatchOptions::default()
+    };
+    let bytes = include_bytes!("../../tests/decompiler/fixtures.dll");
+    assert!(prepare_decompile_all(bytes, &options, &snapshot).unwrap());
+    let batch = command()
+        .args(["--decompile-all", "--jobs", "1"])
+        .output()
+        .unwrap();
+    assert!(batch.status.success());
+    let batch: Vec<Value> = BufReader::new(batch.stdout.as_slice())
+        .lines()
+        .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+        .collect();
+
+    let mut child = command()
+        .arg("--decompile-serve")
+        .arg("--decompile-cache")
+        .arg(snapshot)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut requests = child.stdin.take().unwrap();
+    let mut responses = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut response =
+        || -> Value { serde_json::from_str(&responses.next().unwrap().unwrap()).unwrap() };
+    let ready = response();
+    assert_eq!(ready["type"], "ready");
+    assert_eq!(ready["arch"], batch[0]["arch"]);
+    assert_eq!(ready["functions"], batch[0]["functions"]);
+    assert_eq!(ready["names"], batch[0]["names"]);
+
+    writeln!(requests, "invalid request").unwrap();
+    assert_eq!(response()["type"], "error");
+    for (i, expected) in batch
+        .iter()
+        .filter(|row| row["type"] == "function")
+        .take(2)
+        .enumerate()
+    {
+        let address = expected["address"].as_u64().unwrap();
+        let address = if i == 0 {
+            json!(address)
+        } else {
+            json!(format!("{address:#x}"))
+        };
+        writeln!(requests, "{}", json!({"address": address})).unwrap();
+        let mut actual = response();
+        let mut expected = expected.clone();
+        for value in [&mut actual, &mut expected] {
+            value.as_object_mut().unwrap().remove("ms");
+        }
+        assert_eq!(actual, expected);
+    }
+    drop(requests);
+    assert!(responses.next().is_none());
+    assert!(child.wait().unwrap().success());
+}

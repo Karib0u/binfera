@@ -144,10 +144,11 @@ impl FamilyAnalysis {
         );
     }
 
-    /// Reuse a report or wait for the background match. Lazily match desktop projects as needed.
+    /// Reuse a report, optionally waiting for the background match.
     pub fn report(
         &mut self,
         sha: &str,
+        wait: bool,
         input: impl FnOnce() -> Result<Arc<NamedTempFile>, String>,
     ) -> Result<Option<Arc<CodeOrigin>>, String> {
         self.refresh_pack();
@@ -164,6 +165,9 @@ impl FamilyAnalysis {
         }
         if !file.is_file() && !self.jobs.contains_key(sha) {
             self.ensure(sha, input()?);
+        }
+        if !wait && self.jobs.get(sha).is_some_and(|job| !job.is_finished()) {
+            return Ok(None);
         }
         if let Some(job) = self.jobs.remove(sha) {
             let result = job
