@@ -162,6 +162,7 @@ impl Worker {
     }
 
     pub(crate) fn record(&mut self, address: u64) -> Result<Value, String> {
+        self.inventory()?;
         self.request(address, REQUEST_TIMEOUT)
     }
 
