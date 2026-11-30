@@ -4,6 +4,7 @@
 namespace binfera {
 struct NativeOutput;
 struct CodeRange;
+struct DataSymbolReference;
 struct EmuStop;
 struct VfTable;
 struct DebugType;
@@ -60,6 +61,7 @@ public:
   bool set_message_send(uint64_t caller, uint64_t site, uint32_t count);
   bool set_go_stack_layout(uint64_t address, uint32_t inputs, uint32_t results);
   void set_counted_strings(bool enabled);
+  void prepopulate_data_symbols(rust::Slice<const DataSymbolReference> refs, uint64_t header_end);
   void set_linux_syscalls(bool enabled);
   bool apply_prototype(uint64_t address, rust::Str name);
   rust::String validate_prototype_pack(uint32_t max_report);

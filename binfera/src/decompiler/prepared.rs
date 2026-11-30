@@ -127,6 +127,7 @@ impl PreparedSessionFacts {
             ),
         }
         session.apply_dwarf(analysis, go_facts.map(|go| &go.binary));
+        session.prepopulate_data_symbols(&build)?;
         Ok(session)
     }
 
@@ -273,6 +274,8 @@ pub(super) struct BuildFacts {
     pub(super) funclet_labels: BTreeMap<u64, (u64, String)>,
     pub(super) executable_ranges: Vec<(u64, u64)>,
     pub(super) sections: Vec<SectionMapping>,
+    pub(super) data_symbol_references: Vec<binfera_ghidra::DataSymbolReference>,
+    pub(super) macho_header_end: u64,
     pub(super) is_rust: bool,
     pub(super) thunks: BTreeMap<u64, String>,
     pub(super) resolved_imports: BTreeMap<u64, String>,
@@ -467,6 +470,8 @@ impl BuildFacts {
             funclet_labels,
             executable_ranges,
             sections,
+            data_symbol_references: data_symbols::references(analysis),
+            macho_header_end: data_symbols::header_end(image),
             thunks,
             resolved_imports,
             code_pointer_slots,

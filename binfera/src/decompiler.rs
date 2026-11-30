@@ -40,6 +40,7 @@ pub use batch::{
 mod code_pointer_slots;
 mod conventions;
 pub(crate) mod ctypes;
+mod data_symbols;
 mod effects;
 mod go_stack;
 mod go_strings;
@@ -1439,6 +1440,7 @@ impl DecompilerSession {
         let facts = BuildFacts::prepare(analysis, names.clone(), convention, None)?;
         let mut session = Self::build(analysis, convention, None, &facts)?;
         session.apply_dwarf(analysis, None);
+        session.prepopulate_data_symbols(&facts)?;
         Ok(session)
     }
 
@@ -1923,6 +1925,15 @@ impl DecompilerSession {
             convention,
             unit_pack: std::cell::OnceCell::new(),
         })
+    }
+
+    fn prepopulate_data_symbols(&mut self, facts: &BuildFacts) -> Result<(), DecompileError> {
+        let started = Instant::now();
+        self.native
+            .prepopulate_data_symbols(&facts.data_symbol_references, facts.macho_header_end)
+            .map_err(|e| DecompileError::Initialization(e.to_string()))?;
+        self.initialization_ms += started.elapsed().as_secs_f64() * 1000.0;
+        Ok(())
     }
 
     fn apply_dwarf(&mut self, analysis: &Analysis, go: Option<&GoBinary>) {

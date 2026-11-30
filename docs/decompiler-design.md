@@ -61,12 +61,14 @@ The Rust result always carries timings; the CLI drops them unless `--timing` so 
 
 ## Request pipeline
 
+Session initialization names data from sorted static references after registering the image's explicit symbols. It types unambiguous, read-only string literals and leaves uncertain storage to per-function analysis.
+
 What happens for one `decompile_function`:
 
 1. **Register** the entry if recovery missed it. Direct tail calls and IAT jump thunks get Ghidra's `CALL_RETURN` flow override.
 2. **Infer callee prototypes** for up to 16 unknown direct callees, 16 analyzed functions below each, four call levels deep. Only clean analyses (no gaps, no unknown callees) contribute.
 3. **Analyze** the function.
-4. **Name data**: find the data addresses it touches, add Ghidra-style symbols, analyze again.
+4. **Name data** by finding the data addresses the function touches. Analyze again only when the finished analysis needs new or replaced symbols.
 5. **Print**, collect warnings and notes, then release every request-local symbol, lock and override.
 
 Each phase gets the full time and work budget. Inference has its own budget; if it runs out the function is decompiled without it and carries an "inference skipped" warning.
@@ -200,7 +202,7 @@ Sub-piece accesses (`x._0_4_`) are rewritten to byte-range reads and counted in 
 
 Ordinary requests default to 10 s and 20,000,000 work checkpoints per phase, with a 20 s overall deadline and a 10,000-instruction flow limit. The configurable maximums are 60 s per phase, 120 s overall, 200,000,000 work checkpoints per phase and 100,000 instructions. Work is charged for translation, p-code and varnode creation, and rule processing. Mapped bytes, sections, symbols, name lengths and output are bounded too.
 
-Resource retries use a single 25 s deadline and 60,000,000 work checkpoints across native analysis and printing, with a 100,000-instruction limit. Supplied facts apply during the first pass. Retries skip data-symbol reanalysis, speculative return reanalysis and direct callee inference. Go requests also skip enrichment when the first pass hits Ghidra's type propagation iteration limit. They retain the baseline pseudocode and its warnings. Line mappings and stack metadata use any remaining retry budget after the pseudocode is printable.
+Resource retries use a single 25 s deadline and 60,000,000 work checkpoints across native analysis and printing, with a 100,000-instruction limit. Supplied facts and prepopulated data symbols apply during the first pass. Retries skip data-symbol reanalysis, speculative return reanalysis and direct callee inference. Go requests also skip enrichment when the first pass hits Ghidra's type propagation iteration limit. They retain the baseline pseudocode and its warnings. Line mappings and stack metadata use any remaining retry budget after the pseudocode is printable.
 
 - **Deadlines are cooperative.** One upstream operation between checkpoints can overshoot. No in-process mechanism can safely kill a stuck C++ thread; a hard boundary would need a separate process.
 - **Exceptions are translated** before leaving C++. An exception out of the action tree discards and rebuilds it, because half-run action groups crash the next request.

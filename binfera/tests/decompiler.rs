@@ -690,7 +690,7 @@ fn data_and_string_symbols_are_named_like_ghidra_and_do_not_leak_between_request
     assert!(gs_text.contains("DAT_140004098"), "{gs_text}");
     assert!(gs_text.contains("&DAT_140004170"), "{gs_text}");
     assert!(!gs_text.contains("Ram0000"), "{gs_text}");
-    // The names are per request: another request order, or a fresh session, prints the same.
+    // A different request order or a fresh session prints the same names.
     assert_eq!(session.decompile_function(gs_failure)?.text, gs_text);
     assert_eq!(session.decompile_function(main)?.text, main_text);
     let mut fresh = DecompilerSession::from_pe(sample)?;
