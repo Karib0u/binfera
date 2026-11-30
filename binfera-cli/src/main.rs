@@ -96,8 +96,8 @@ struct Cli {
     decompile_all: bool,
 
     /// With --decompile-all: decompile only shard INDEX of COUNT (`INDEX/COUNT`, zero-based). Every
-    /// shard lists all functions in its `start` record; the recovered functions are split round-robin,
-    /// so running all COUNT shards (possibly in parallel) covers each of them once. A callee that
+    /// shard lists all functions in its `start` record. Recovered functions are balanced by
+    /// instruction count, and running all COUNT shards covers each of them once. A callee that
     /// recovery never listed is decompiled by each shard that finds it, so consumers must dedupe by address
     #[arg(long, value_name = "INDEX/COUNT", value_parser = parse_shard, requires = "decompile_all")]
     shard: Option<(usize, usize)>,
@@ -165,7 +165,8 @@ struct Cli {
     /// extraction and matching [default: logical cores, capped by the work items].
     /// Capability results are byte-identical across job counts.
     /// With --decompile-all, use up to N native worker processes, capped at
-    /// 16 and the available cores [default for decompilation: 1]. Recovery is
+    /// 16 and the available cores [default: up to 8 available cores for
+    /// larger batches]. Use --jobs 1 for serial decompilation. Recovery is
     /// prepared once; function records stream as workers finish.
     /// Native x86/x64 PE startup uses up to N threads to load bundled signatures
     /// [default: available cores, capped by the number of databases].
@@ -1205,8 +1206,7 @@ fn run_decompile_all(_: &[u8], _: &Cli) -> Result<(), CliError> {
 /// Serialize the library's batch events as NDJSON for native and browser callers.
 #[cfg(feature = "decompiler")]
 fn run_decompile_all(bytes: &[u8], cli: &Cli) -> Result<(), CliError> {
-    use binfera::decompiler::{decompile_all_with_signature_jobs, DecompileError};
-    use std::io::Write;
+    use binfera::decompiler::decompile_all_with_signature_jobs;
     let options = decompiler_options(cli);
     let signature_jobs = if cfg!(target_arch = "wasm32") || !cli.decompile_retry.is_empty() {
         Jobs::SERIAL
@@ -1214,28 +1214,23 @@ fn run_decompile_all(bytes: &[u8], cli: &Cli) -> Result<(), CliError> {
         let available = Jobs::available();
         cli.jobs.unwrap_or(available).min(available)
     };
-    #[cfg(not(target_arch = "wasm32"))]
-    if cli.decompile_cache.is_none()
-        && cli.decompile_retry.is_empty()
-        && !cli.start_evidence
-        && cli.jobs.is_some_and(|jobs| jobs.get() > 1)
-        && decompile_workers::run(bytes, cli, &options, signature_jobs)?
-    {
-        return Ok(());
-    }
     let mut out = std::io::stdout().lock();
-    let emit = |mut event| {
-        if !cli.timing {
-            if let binfera::decompiler::BatchEvent::Function(record) = &mut event {
-                record.timings = None;
-            }
+    #[cfg(not(target_arch = "wasm32"))]
+    if cli.decompile_cache.is_none() && cli.decompile_retry.is_empty() && !cli.start_evidence {
+        if cli.shard.is_some() && cli.jobs.is_some_and(|jobs| jobs.get() > 1) {
+            return Err(CliError::new(
+                E_CORRUPT_FILE,
+                "--jobs greater than 1 cannot be combined with --shard",
+            ));
         }
-        serde_json::to_writer(&mut out, &event)
-            .map_err(|e| DecompileError::Output(e.to_string()))?;
-        writeln!(out)
-            .and_then(|()| out.flush())
-            .map_err(|e| DecompileError::Output(e.to_string()))
-    };
+        let jobs = signature_jobs
+            .get()
+            .min(if cli.jobs.is_some() { 16 } else { 8 });
+        if cli.shard.is_none() && jobs > 1 {
+            return decompile_workers::run(bytes, cli, &options, signature_jobs, jobs, &mut out);
+        }
+    }
+    let emit = |event| write_batch_event(&mut out, event, cli.timing);
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(path) = &cli.decompile_cache {
         return binfera::decompiler::decompile_all_cached(bytes, &options, path, emit)
@@ -1243,6 +1238,24 @@ fn run_decompile_all(bytes: &[u8], cli: &Cli) -> Result<(), CliError> {
     }
     decompile_all_with_signature_jobs(bytes, &options, signature_jobs, emit)
         .map_err(decompile_error)
+}
+
+#[cfg(feature = "decompiler")]
+fn write_batch_event(
+    out: &mut impl std::io::Write,
+    mut event: binfera::decompiler::BatchEvent,
+    timing: bool,
+) -> Result<(), binfera::decompiler::DecompileError> {
+    use binfera::decompiler::{BatchEvent, DecompileError};
+    if !timing {
+        if let BatchEvent::Function(record) = &mut event {
+            record.timings = None;
+        }
+    }
+    serde_json::to_writer(&mut *out, &event).map_err(|e| DecompileError::Output(e.to_string()))?;
+    writeln!(out)
+        .and_then(|()| out.flush())
+        .map_err(|e| DecompileError::Output(e.to_string()))
 }
 
 #[cfg(feature = "decompiler")]

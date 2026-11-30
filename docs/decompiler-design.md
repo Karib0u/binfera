@@ -37,7 +37,7 @@ A `DecompilerSession` owns one loaded image. Specifications are initialized once
 
 - **Not `Send` or `Sync`.** A process-wide C++ mutex serializes initialization, every native call and destruction, because Ghidra keeps global registries. Sessions on separate threads exist side by side but never run at once. Don't remove this lock without a new upstream audit.
 - **Own translator.** Upstream `SleighArchitecture` keeps a static mutable translator map; the adapter bypasses it and owns its translator.
-- **Parallelism is by process.** `--decompile-all --jobs N` starts up to 16 worker processes. The browser shards the same way across workers (`--shard INDEX/COUNT`).
+- **Parallelism is by process.** `--decompile-all` uses up to eight worker processes by default for larger native batches. Explicit `--jobs N` can use up to 16. Native workers and browser workers (`--shard INDEX/COUNT`) use the same instruction-count balancing.
 - **Failure.** An unexpected native error poisons the session; create another. A time or work limit aborts only its request. Requests Rust rejects leave the session usable.
 
 ```rust

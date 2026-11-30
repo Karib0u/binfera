@@ -706,6 +706,7 @@ fn run_job(exe: &Path, path: &Path, job: Job, target: &Path) -> Result<(), Strin
             .env_remove("CAPA_RULES_DIR");
     }
     match job {
+        // The CLI sizes the worker pool from the available cores and the recovered batch.
         Job::Decompile => command.args(["--decompile-all", "--json"]),
         Job::Capa => command.arg("--json"),
     };

@@ -8,7 +8,7 @@ fn workers_match_serial_bodies_and_emit_one_inventory_and_completion() {
     let input =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/decompiler/fixtures.dll");
     let mut reference = None;
-    for jobs in [None, Some("1"), Some("2"), Some("3")] {
+    for jobs in [Some("1"), None, Some("4"), Some("8")] {
         let mut command = Command::new(env!("CARGO_BIN_EXE_binfera"));
         command.arg(&input).arg("--decompile-all");
         if let Some(jobs) = jobs {
@@ -33,8 +33,10 @@ fn workers_match_serial_bodies_and_emit_one_inventory_and_completion() {
             .filter(|v| v["type"] == "function")
             .all(|v| v.get("timings").is_none()));
         let mut functions = BTreeMap::new();
+        let mut metadata = Vec::new();
         for mut event in events {
             if event["type"] != "function" {
+                metadata.push(event);
                 continue;
             }
             let address = event["address"].as_u64().unwrap();
@@ -43,10 +45,51 @@ fn workers_match_serial_bodies_and_emit_one_inventory_and_completion() {
             assert!(functions.insert(address, event).is_none());
         }
         assert!(!functions.is_empty());
+        let stable = (metadata, functions);
         if let Some(previous) = &reference {
-            assert_eq!(previous, &functions);
+            assert_eq!(previous, &stable, "jobs={jobs:?}");
         } else {
-            reference = Some(functions);
+            reference = Some(stable);
+        }
+    }
+}
+
+#[test]
+fn default_workers_are_reserved_for_larger_batches() {
+    let jobs = binfera::parallel::Jobs::available().get().min(8);
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("functions.bin");
+    for callees in [7_i32, 16] {
+        // The entry point calls each six-byte leaf in turn.
+        let mut bytes = Vec::new();
+        for index in 0..callees {
+            let target = 5 * callees + 1 + 6 * index;
+            let next = 5 * (index + 1);
+            bytes.push(0xe8);
+            bytes.extend((target - next).to_le_bytes());
+        }
+        bytes.push(0xc3);
+        for index in 0..callees {
+            bytes.push(0xb8);
+            bytes.extend(index.to_le_bytes());
+            bytes.push(0xc3);
+        }
+        std::fs::write(&input, bytes).unwrap();
+
+        let output = Command::new(env!("CARGO_BIN_EXE_binfera"))
+            .arg(&input)
+            .args(["-f", "sc64", "--decompile-all", "--timing"])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        if callees == 16 && jobs > 1 {
+            assert!(
+                stderr.contains(&format!("persistent workers: {jobs};")),
+                "{stderr}"
+            );
+        } else {
+            assert!(!stderr.contains("persistent workers:"), "{stderr}");
         }
     }
 }

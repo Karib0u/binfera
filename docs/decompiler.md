@@ -40,7 +40,7 @@ cargo build --release -p binfera-cli --features decompiler
     binfera sample.exe --decompile-all --shard 0/4
     ```
 
-    Streams one JSON record per line. The first record lists every function, the architecture and any sign of packing. `--jobs` sets the number of native workers (up to 16).
+    Streams one JSON record per line. The first record lists every function, the architecture and any sign of packing. Larger batches use up to eight available cores by default. Set `--jobs` to choose a native worker limit or use `--jobs 1` for a serial run.
 
 === "Shellcode"
 

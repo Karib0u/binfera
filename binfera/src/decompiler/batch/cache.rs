@@ -43,7 +43,18 @@ pub fn prepare_with_signature_jobs(
     }
     let repaired = crate::extract::elf::without_corrupt_section_headers(bytes);
     let bytes = repaired.as_deref().unwrap_or(bytes);
-    let (facts, mut native) = options.prepare(bytes, signature_jobs)?;
+    let (facts, native) = options.prepare(bytes, signature_jobs)?;
+    write(bytes, options, path, native, facts)?;
+    Ok(true)
+}
+
+pub(super) fn write(
+    bytes: &[u8],
+    options: &BatchOptions,
+    path: &Path,
+    mut native: Analysis,
+    facts: PreparedSessionFacts,
+) -> Result<(), DecompileError> {
     let mut output = BufWriter::new(std::fs::File::create(path).map_err(error)?);
     output.write_all(MAGIC).map_err(error)?;
     output.write_all(&Sha256::digest(bytes)).map_err(error)?;
@@ -68,7 +79,7 @@ pub fn prepare_with_signature_jobs(
     if output.get_ref().metadata().map_err(error)?.len() > MAX_SNAPSHOT_SIZE as u64 {
         return Err(error("snapshot exceeds size limit"));
     }
-    Ok(true)
+    Ok(())
 }
 
 pub(super) fn open(
