@@ -2,6 +2,7 @@
 //! the `binfera` executable as an isolated child process (so a decompiler crash cannot take the
 //! server down) and keeps the results in an on-disk cache keyed by file hash and engine version.
 use crate::code_origin::FamilyAnalysis;
+use crate::worker::{Worker, WorkerPool};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -48,6 +49,33 @@ pub struct FunctionEntry {
     length: usize,
 }
 
+impl FunctionEntry {
+    pub(crate) fn from_record(address: u64, value: &Value, name: Option<&str>) -> Self {
+        let text = value["text"].as_str().unwrap_or("");
+        Self {
+            address,
+            name: value["name"]
+                .as_str()
+                .or(name)
+                .map(str::to_owned)
+                .or_else(|| function_name(text))
+                .unwrap_or_else(|| format!("FUN_{address:08x}")),
+            calls: value["calls"]
+                .as_array()
+                .map(|c| c.iter().filter_map(Value::as_u64).collect())
+                .unwrap_or_default(),
+            lines: text.lines().count(),
+            warnings: value["warnings"].as_array().map_or(0, Vec::len),
+            data_refs: value["data_refs"]
+                .as_array()
+                .map(|r| r.iter().filter_map(|d| d["to"].as_u64()).collect())
+                .unwrap_or_default(),
+            offset: 0,
+            length: 0,
+        }
+    }
+}
+
 pub struct Index {
     pub functions: Vec<FunctionEntry>,
     by_address: HashMap<u64, usize>,
@@ -56,11 +84,41 @@ pub struct Index {
     pub callers: HashMap<u64, Vec<u64>>,
     /// Data address to the functions referencing it.
     pub refs_to: HashMap<u64, Vec<u64>>,
-    file: PathBuf,
-    reader: Mutex<File>,
+    disk: Option<(PathBuf, Mutex<File>)>,
 }
 
 impl Index {
+    pub(crate) fn is_complete(&self) -> bool {
+        self.disk.is_some()
+    }
+
+    pub(crate) fn from_ready(value: &Value) -> Result<Self, String> {
+        let addresses = value["functions"]
+            .as_array()
+            .filter(|_| value["type"] == "ready")
+            .ok_or("expected an on-demand decompiler inventory")?;
+        let mut functions = Vec::with_capacity(addresses.len());
+        let mut by_address = HashMap::with_capacity(addresses.len());
+        for address in addresses {
+            let address = address
+                .as_u64()
+                .ok_or("invalid address in decompiler inventory")?;
+            let name = value["names"][address.to_string()].as_str();
+            by_address.insert(address, functions.len());
+            functions.push(FunctionEntry::from_record(address, &Value::Null, name));
+        }
+        let mut starts: Vec<_> = by_address.keys().copied().collect();
+        starts.sort_unstable();
+        Ok(Self {
+            functions,
+            by_address,
+            starts,
+            callers: HashMap::new(),
+            refs_to: HashMap::new(),
+            disk: None,
+        })
+    }
+
     /// The recovered function whose code most plausibly contains `address` (the nearest entry at
     /// or below it). Callers confirm with the function's own instruction list.
     pub fn owner(&self, address: u64) -> Option<&FunctionEntry> {
@@ -73,9 +131,13 @@ impl Index {
     }
     /// The full decompiler record of one function, read back from the cache file.
     pub fn record(&self, entry: &FunctionEntry) -> Result<Value, String> {
-        binfera_project::touch_cache_file(&self.file);
+        let (path, reader) = self
+            .disk
+            .as_ref()
+            .ok_or("no disk record for this function")?;
+        binfera_project::touch_cache_file(path);
         // Offsets belong to the file that was indexed, even after an atomic replacement.
-        let mut file = self.reader.lock().unwrap();
+        let mut file = reader.lock().unwrap();
         file.seek(SeekFrom::Start(entry.offset))
             .map_err(|e| e.to_string())?;
         let mut buffer = vec![0u8; entry.length];
@@ -254,6 +316,7 @@ pub struct Engine {
     pub(crate) family: FamilyAnalysis,
     jobs: Arc<Mutex<HashMap<(String, Job), JobState>>>,
     indexes: HashMap<String, Arc<Index>>,
+    workers: WorkerPool,
     images: HashMap<String, Arc<Image>>,
     strings: HashMap<String, Arc<Vec<StringEntry>>>,
     capability_counts: HashMap<String, Arc<HashMap<u64, usize>>>,
@@ -284,6 +347,7 @@ impl Engine {
             family,
             jobs: Arc::default(),
             indexes: HashMap::new(),
+            workers: WorkerPool::new(),
             images: HashMap::new(),
             strings: HashMap::new(),
             capability_counts: HashMap::new(),
@@ -383,10 +447,76 @@ impl Engine {
                 self.status(sha, Job::Decompile)
             ));
         }
+        self.workers.remove(sha);
         let file = self.cache_file(sha, Job::Decompile);
         let index = Arc::new(build_index(&file)?);
         self.indexes.insert(sha.to_string(), Arc::clone(&index));
         Ok(index)
+    }
+
+    pub(crate) fn prewarm(&self, sha: &str, input: Arc<NamedTempFile>) {
+        if !self.is_ready(sha, Job::Decompile) {
+            let _ = self.workers.with(
+                &self.exe,
+                sha,
+                self.cache_file(sha, Job::Decompile),
+                || Ok(input),
+                |_| Ok(()),
+            );
+        }
+    }
+
+    fn with_worker<T>(
+        &mut self,
+        project: &Project,
+        warm: impl FnOnce(&mut Worker) -> Result<T, String>,
+        cached: impl FnOnce(Arc<Index>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let sha = &project.sha256;
+        if self.indexes.contains_key(sha) || self.cache_file(sha, Job::Decompile).is_file() {
+            return cached(self.index(sha)?);
+        }
+        let result = self.workers.with(
+            &self.exe,
+            sha,
+            self.cache_file(sha, Job::Decompile),
+            || self.input(project).map(Arc::new),
+            warm,
+        );
+        // The batch may have published while a worker was starting or recovering.
+        if result.is_err() && self.is_ready(sha, Job::Decompile) {
+            return cached(self.index(sha)?);
+        }
+        result
+    }
+
+    pub(crate) fn functions(&mut self, project: &Project) -> Result<Arc<Index>, String> {
+        self.with_worker(project, Worker::inventory, Ok)
+    }
+
+    pub(crate) fn function(
+        &mut self,
+        project: &Project,
+        address: u64,
+    ) -> Result<Option<(Arc<Index>, Value)>, String> {
+        self.with_worker(
+            project,
+            |worker| {
+                let index = worker.inventory()?;
+                if index.get(address).is_none() {
+                    return Ok(None);
+                }
+                let record = worker.record(address)?;
+                Ok(Some((index, record)))
+            },
+            |index| {
+                let Some(entry) = index.get(address) else {
+                    return Ok(None);
+                };
+                let record = index.record(entry)?;
+                Ok(Some((index, record)))
+            },
+        )
     }
 
     pub fn data_dir(&self) -> Result<&Path, String> {
@@ -614,28 +744,14 @@ fn build_index(file: &PathBuf) -> Result<Index, String> {
             if let Ok(value) = serde_json::from_str::<Value>(&line) {
                 if value["type"].as_str() == Some("function") {
                     if let Some(address) = value["address"].as_u64() {
-                        let text = value["text"].as_str().unwrap_or("");
-                        functions.push(FunctionEntry {
+                        let mut entry = FunctionEntry::from_record(
                             address,
-                            name: value["name"]
-                                .as_str()
-                                .map(str::to_owned)
-                                .or_else(|| names.get(&address).cloned())
-                                .or_else(|| function_name(text))
-                                .unwrap_or_else(|| format!("FUN_{address:08x}")),
-                            calls: value["calls"]
-                                .as_array()
-                                .map(|c| c.iter().filter_map(Value::as_u64).collect())
-                                .unwrap_or_default(),
-                            lines: text.lines().count(),
-                            warnings: value["warnings"].as_array().map_or(0, Vec::len),
-                            data_refs: value["data_refs"]
-                                .as_array()
-                                .map(|r| r.iter().filter_map(|d| d["to"].as_u64()).collect())
-                                .unwrap_or_default(),
-                            offset,
-                            length: n,
-                        });
+                            &value,
+                            names.get(&address).map(String::as_str),
+                        );
+                        entry.offset = offset;
+                        entry.length = n;
+                        functions.push(entry);
                     }
                 }
             }
@@ -676,8 +792,7 @@ fn build_index(file: &PathBuf) -> Result<Index, String> {
         by_address,
         callers,
         refs_to,
-        file: file.clone(),
-        reader: Mutex::new(reader.into_inner()),
+        disk: Some((file.clone(), Mutex::new(reader.into_inner()))),
     })
 }
 

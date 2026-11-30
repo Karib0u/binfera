@@ -2,7 +2,7 @@
 //!
 //! Selection, sharding, supporting callees and bounded retries live here so native,
 //! WebAssembly and language bindings can use the same policy. The caller owns output.
-use super::{DecompilationTimings, DecompileError, DecompilerSession};
+use super::{Decompilation, DecompilationTimings, DecompileError, DecompilerSession};
 use crate::api::Format;
 use crate::extract::recovery::Analysis;
 use crate::packing::Packing;
@@ -23,6 +23,10 @@ pub use cache::{
     prepare_with_signature_jobs as prepare_decompile_all_with_signature_jobs,
 };
 mod listings;
+#[cfg(not(target_arch = "wasm32"))]
+mod on_demand;
+#[cfg(not(target_arch = "wasm32"))]
+pub use on_demand::OnDemandDecompiler;
 mod options;
 pub(super) use crate::extract::recovery::listing::{self as selection, needs_compatibility};
 use crate::image_info::unsupported_elf_cpu;
@@ -339,8 +343,7 @@ fn decompile_all_impl(
         }
         let retry_pending = !resource_retry
             && resource_retries < 16
-            && matches!(&decompiled, Err(DecompileError::Native { message, .. })
-                if message == "native work limit exceeded" || message == "native decompilation deadline exceeded");
+            && decompiled.as_ref().is_err_and(is_resource_limit);
         if retry_pending {
             resource_retries += 1;
             if !matches!(options.retry, RetryPolicy::Skip) {
@@ -350,14 +353,65 @@ fn decompile_all_impl(
         if extra && decompiled.is_err() && !retry_pending && !resource_retry {
             continue;
         }
-        // Instruction listing in address order, as [address, hex bytes, text]; see `shown_blocks`
-        // for which of the recovery's blocks it covers.
-        let used: std::collections::BTreeSet<u64> = decompiled
-            .as_ref()
-            .map(|r| r.line_addresses.iter().flatten().copied().collect())
-            .unwrap_or_default();
-        let labels = session.function_labels(address);
-        let mut listing: Vec<_> = if extra || !analysis.functions.contains_key(&address) {
+        if let Ok(result) = &decompiled {
+            if let Some(next) = discover_callees(&result.text) {
+                for callee in next {
+                    if extras < MAX_EXTRA
+                        && !rejected.contains(&callee)
+                        && !session.is_import_thunk(callee)
+                        && !session.is_local_label(callee)
+                        && session.is_code_address(callee)
+                        && seen.insert(callee)
+                    {
+                        extras += 1;
+                        queue.push_back(callee);
+                    }
+                }
+            }
+        }
+        let record = function_record(
+            &session,
+            &analysis,
+            &references,
+            BatchFunction {
+                address,
+                extra: Some(extra),
+                resource_retry: Some(resource_retry),
+                retry_pending: retry_pending.then_some(true),
+                ..Default::default()
+            },
+            decompiled,
+        );
+        emit(BatchEvent::Function(Box::new(record)))?;
+    }
+    emit(BatchEvent::Done {
+        warnings: session.warnings().to_vec(),
+    })?;
+    Ok(None)
+}
+
+fn is_resource_limit(error: &DecompileError) -> bool {
+    matches!(error, DecompileError::Native { message, .. }
+        if message == "native work limit exceeded" || message == "native decompilation deadline exceeded")
+}
+
+fn function_record(
+    session: &DecompilerSession,
+    analysis: &Analysis,
+    references: &BTreeMap<u64, Vec<u64>>,
+    record: BatchFunction,
+    decompiled: Result<Decompilation, DecompileError>,
+) -> BatchFunction {
+    let address = record.address;
+    // Instruction listing in address order, as [address, hex bytes, text]; see `shown_blocks`
+    // for which of the recovery's blocks it covers.
+    let used: std::collections::BTreeSet<u64> = decompiled
+        .as_ref()
+        .map(|r| r.line_addresses.iter().flatten().copied().collect())
+        .unwrap_or_default();
+    let labels = session.function_labels(address);
+    let mut listing: Vec<_> =
+        if record.extra == Some(true) || !analysis.functions.contains_key(&address) {
             // Not a recovered function (an extra, or a Go function recovery missed): take the
             // decoded instructions it spans.
             listings::extra_listing(&analysis.instructions, address, &used)
@@ -378,77 +432,51 @@ fn decompile_all_impl(
                 })
                 .unwrap_or_default()
         };
-        listing.sort_by_key(|insn| insn.address);
-        let asm: Vec<_> = listing
-            .iter()
-            .map(|insn| {
-                let bytes: String = insn.bytes.iter().map(|b| format!("{b:02x}")).collect();
-                (insn.address, bytes, insn.disassembly().unwrap_or_default())
-            })
-            .collect();
-        let cfg = graph::function_graph(&analysis, address, &asm);
-        let calls = Some(graph::calls(&listing));
-        let data_refs = Some(graph::data_references(&references, &asm));
-        let record = match decompiled {
-            Ok(result) => {
-                if let Some(next) = discover_callees(&result.text) {
-                    for callee in next {
-                        if extras < MAX_EXTRA
-                            && !rejected.contains(&callee)
-                            && !session.is_import_thunk(callee)
-                            && !session.is_local_label(callee)
-                            && session.is_code_address(callee)
-                            && seen.insert(callee)
-                        {
-                            extras += 1;
-                            queue.push_back(callee);
-                        }
-                    }
-                }
-                BatchFunction {
-                    address: result.address,
-                    extra: Some(extra),
-                    resource_retry: Some(resource_retry),
-                    name: result.name,
-                    text: Some(result.text),
-                    warnings: Some(result.warnings),
-                    notes: Some(result.notes),
-                    incomplete: Some(result.incomplete),
-                    unknown_callees: Some(result.unknown_callees),
-                    ms: Some(result.timings.decompilation_ms),
-                    timings: Some(result.timings),
-                    asm,
-                    cfg,
-                    calls,
-                    data_refs,
-                    labels: Some(labels.into_iter().map(|(a, n)| (a, n.to_owned())).collect()),
-                    lines: Some(result.line_addresses),
-                    frame: Some(result.frame),
-                    call_args: (!result.call_args.is_empty()).then_some(result.call_args),
-                    call_pops: (!result.call_pops.is_empty()).then_some(result.call_pops),
-                    globals: (!result.globals.is_empty()).then_some(result.globals),
-                    ..Default::default()
-                }
-            }
-            Err(e) => BatchFunction {
-                address,
-                name: session.function_name(address),
-                retry_pending: retry_pending.then_some(true),
-                resource_retry: Some(resource_retry),
-                asm,
-                cfg,
-                calls,
-                data_refs,
-                error: Some(e.to_string()),
-                ..Default::default()
-            },
-        };
-        emit(BatchEvent::Function(Box::new(record)))?;
+    listing.sort_by_key(|insn| insn.address);
+    let asm: Vec<_> = listing
+        .iter()
+        .map(|insn| {
+            let bytes: String = insn.bytes.iter().map(|b| format!("{b:02x}")).collect();
+            (insn.address, bytes, insn.disassembly().unwrap_or_default())
+        })
+        .collect();
+    let cfg = graph::function_graph(analysis, address, &asm);
+    let calls = Some(graph::calls(&listing));
+    let data_refs = Some(graph::data_references(references, &asm));
+    match decompiled {
+        Ok(result) => BatchFunction {
+            address: result.address,
+            name: result.name,
+            text: Some(result.text),
+            warnings: Some(result.warnings),
+            notes: Some(result.notes),
+            incomplete: Some(result.incomplete),
+            unknown_callees: Some(result.unknown_callees),
+            ms: Some(result.timings.decompilation_ms),
+            timings: Some(result.timings),
+            asm,
+            cfg,
+            calls,
+            data_refs,
+            labels: Some(labels.into_iter().map(|(a, n)| (a, n.to_owned())).collect()),
+            lines: Some(result.line_addresses),
+            frame: Some(result.frame),
+            call_args: (!result.call_args.is_empty()).then_some(result.call_args),
+            call_pops: (!result.call_pops.is_empty()).then_some(result.call_pops),
+            globals: (!result.globals.is_empty()).then_some(result.globals),
+            ..record
+        },
+        Err(e) => BatchFunction {
+            extra: None,
+            name: session.function_name(address),
+            asm,
+            cfg,
+            calls,
+            data_refs,
+            error: Some(e.to_string()),
+            ..record
+        },
     }
-    emit(BatchEvent::Done {
-        warnings: session.warnings().to_vec(),
-    })?;
-    Ok(None)
 }
 
 /// Place the largest functions first on the lightest shard. Positive weights mean that

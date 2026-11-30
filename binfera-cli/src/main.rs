@@ -19,6 +19,8 @@ use binfera::render::{default, verbose, vverbose};
 use binfera::rules::{load_rule_directory, Rule};
 
 #[cfg(all(feature = "decompiler", not(target_arch = "wasm32")))]
+mod decompile_serve;
+#[cfg(all(feature = "decompiler", not(target_arch = "wasm32")))]
 mod decompile_workers;
 #[cfg(not(target_arch = "wasm32"))]
 mod embedded_rules;
@@ -27,6 +29,7 @@ mod family_cmd;
 // Supported input formats and native/managed detection are documented in docs/cli.md.
 #[derive(Parser)]
 #[command(name = "binfera", version = binfera::VERSION_STRING, about = "See what a binary does: capabilities, decompiled C and diffs for PE, ELF and Mach-O", long_about = None)]
+#[command(group(clap::ArgGroup::new("decompile_batch_or_serve").args(["decompile_all", "decompile_serve"])))]
 struct Cli {
     /// path to file to analyze (PE, ELF, Mach-O, or a freeze file)
     ///
@@ -95,6 +98,10 @@ struct Cli {
     #[arg(long, conflicts_with_all = ["decompile_function", "dump_code_layout", "dump_features", "dump_matches", "file_only", "rules", "signatures", "tag"])]
     decompile_all: bool,
 
+    /// Serve single-function decompilation requests over stdin/stdout JSONL.
+    #[arg(long, hide = true, conflicts_with_all = ["decompile_function", "emulate", "image_info", "dump_code_layout", "dump_features", "dump_matches", "file_only", "rules", "signatures", "tag"])]
+    decompile_serve: bool,
+
     /// With --decompile-all: decompile only shard INDEX of COUNT (`INDEX/COUNT`, zero-based). Every
     /// shard lists all functions in its `start` record. Recovered functions are balanced by
     /// instruction count, and running all COUNT shards covers each of them once. A callee that
@@ -103,7 +110,7 @@ struct Cli {
     shard: Option<(usize, usize)>,
 
     /// Invocation-local recovery handoff used by the native worker pool.
-    #[arg(long, hide = true, requires = "decompile_all")]
+    #[arg(long, hide = true, requires = "decompile_batch_or_serve")]
     decompile_cache: Option<PathBuf>,
 
     /// Leave resource-limited functions for an explicit retry.
@@ -836,6 +843,10 @@ fn run_analysis(cli: &Cli, timings: &mut Timings) -> Result<(), CliError> {
 
     let bytes = read_input(input_file)?;
 
+    if cli.decompile_serve {
+        return run_decompile_serve(&bytes, cli);
+    }
+
     if cli.image_info {
         let info = match cli.format {
             Format::Sc32 => binfera::image_info::inspect_shellcode(&bytes, Some(false)),
@@ -1193,6 +1204,19 @@ fn run_emulation(cli: &Cli, bytes: &[u8], address: u64) -> Result<(), CliError> 
         println!();
     }
     Ok(())
+}
+
+#[cfg(all(feature = "decompiler", not(target_arch = "wasm32")))]
+fn run_decompile_serve(bytes: &[u8], cli: &Cli) -> Result<(), CliError> {
+    decompile_serve::run(bytes, cli)
+}
+
+#[cfg(any(not(feature = "decompiler"), target_arch = "wasm32"))]
+fn run_decompile_serve(_: &[u8], _: &Cli) -> Result<(), CliError> {
+    Err(CliError::new(
+        E_CORRUPT_FILE,
+        "on-demand decompilation requires a native build with --features decompiler",
+    ))
 }
 
 #[cfg(not(feature = "decompiler"))]
