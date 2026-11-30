@@ -174,7 +174,7 @@ Go 1.2 to 1.27, x86 and x86-64, PE and ELF, stripped or not, including memory du
 - **Go's calling conventions**: the register ABI from Go 1.17 on amd64, the stack ABI before and on 386.
 - **Standard library signatures** from Ghidra's Go 1.15–1.25 snapshots, with multiple results shown as a structure (`oVar5 = os.OpenFile(name,0,0)`).
 - **The goroutine register** reads as `CURRENT_G.stackguard0`, not `unaff_R14`.
-- `duffzero`, `duffcopy`, write barriers and bounds-check panics are modeled.
+- `duffzero`, `duffcopy` and write barriers are modeled. Bounds-check panic helpers, including `runtime.panicBounds`, terminate their caller's path.
 
 !!! note "Not yet"
     Signatures of the program's own methods, string constants (print as integers), the closure context register, the goroutine on x86 or before Go 1.17, Go on AArch64.
@@ -216,13 +216,14 @@ Embedded DWARF 4 and 5, in ELF, PE and Mach-O, compressed or not. It supplies fu
 
 ## Limits
 
-| Limit | Default | Maximum |
-|---|---:|---:|
-| Time per phase | 10 s | 60 s |
-| Instructions per function | 10,000 | 100,000 |
-| Work units | 20,000,000 | 200,000,000 |
+| Limit | Default | Resource retry | Maximum configurable |
+|---|---:|---:|---:|
+| Time per phase | 10 s | Shared deadline | 60 s |
+| Time per native request | 20 s | 15 s | 120 s |
+| Instructions per function | 10,000 | 100,000 | 100,000 |
+| Work units | 20,000,000 per phase | 60,000,000 per request | 200,000,000 per phase |
 
-A request has up to three phases (the function, its data symbols, callee inference), each with the full time limit. A function past the instruction limit is retried with its flow truncated and marked incomplete. `--decompile-all` retries a function that hit a limit once at the maximums (see [the decompilation stream](cli.md#decompilation-stream)).
+Ordinary requests give optional analysis phases their own work budgets. If initial type propagation reaches its iteration limit, the first pass's pseudocode is returned with a warning. A resource retry shares its deadline and work across baseline analysis and printing. It skips reanalysis for data symbols, speculative return types and callee prototypes. A function past the instruction limit is retried with its flow truncated and marked incomplete. `--decompile-all` defers functions that hit a work or time limit until the ordinary attempts have settled. [Decompilation stream](cli.md#decompilation-stream)
 
 !!! warning "Not a sandbox"
     Limits are cooperative: a single native operation can overshoot the deadline. The decompiler runs in-process and is not an isolation boundary against an exploit of the native engine.

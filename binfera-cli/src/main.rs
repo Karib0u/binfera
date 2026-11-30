@@ -118,7 +118,7 @@ struct Cli {
     #[arg(long, hide = true, requires = "decompile_all")]
     start_evidence: bool,
 
-    /// Use longer resource limits for an explicitly selected function.
+    /// Retry an explicitly selected function with a larger budget for baseline analysis.
     #[arg(long, requires = "decompile_function")]
     resource_retry: bool,
 
@@ -1324,9 +1324,7 @@ fn run_decompilation(cli: &Cli, bytes: &[u8], addresses: &[u64]) -> Result<(), C
     let error = decompile_error;
     let (mut session, _) = decompiler_options(cli).open(bytes).map_err(error)?;
     if cli.resource_retry {
-        session
-            .set_limits(binfera::decompiler::ResourceLimits::retry())
-            .map_err(error)?;
+        session.set_resource_retry_limits();
     }
     if cli.unit {
         let unit = session.decompile_unit(addresses).map_err(error)?;

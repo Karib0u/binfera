@@ -16,12 +16,22 @@ const NORETURN: &str = include_str!(concat!(
     "/../third_party/ghidra/data/GolangFunctionsThatDoNotReturn"
 ));
 
+// The Go bounds-check stubs call these panic helpers and never resume at the call site.
+const BOUNDS_PANICS: &[&str] = &[
+    "runtime.panicBounds",
+    "runtime.panicExtend",
+    "runtime.panicBounds64",
+    "runtime.panicBounds32",
+    "runtime.panicBounds32X",
+];
+
 /// The function names that never return.
 pub(super) fn noreturn_names() -> BTreeSet<&'static str> {
     NORETURN
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .chain(BOUNDS_PANICS.iter().copied())
         .collect()
 }
 

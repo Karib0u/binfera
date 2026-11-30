@@ -92,7 +92,7 @@ Mach-O is detected automatically (or forced with `-f macho`), for thin or univer
 | `--max-instructions <N>` | Refuse a file once recovery has decoded N instructions (exit status 14) |
 | `--timing` | Per-phase timings on stderr and `timings` in decompiler JSON |
 | `--no-resource-retry` | With `--decompile-all`, emit resource-limited records without automatically retrying them |
-| `--resource-retry` | With `--decompile-function`, use the longer retry limits |
+| `--resource-retry` | With `--decompile-function`, retry with a larger budget for baseline analysis |
 
 `binfera --help` and `binfera diff --help` list the rest. Python users can call the same engine (capability analysis, diff, image inspection and decompilation) through [`binfera-python`](https://github.com/Karib0u/binfera/tree/main/binfera-python/). The decompiler's scope and limits are in [Decompiler](decompiler.md), its API in [Decompiler design](decompiler-design.md).
 
@@ -109,6 +109,6 @@ On native builds, `--decompile-all` uses up to eight available cores when native
 
 `--shard INDEX/COUNT` assigns the largest recovered functions first, by instruction count, to the lightest shard. Every shard lists the full inventory, and the shards collectively cover it once. Consumers deduplicate by address because shards can discover the same additional callee.
 
-The default retry policy is deferred, capped at 16 resource retries per image. In a parallel run, ordinary workers finish first, then retries run concurrently within the same worker limit and use the same recovery snapshot. The longer limits are 60 seconds per phase (at most 120 seconds overall), 100,000 instructions and 200,000,000 work units. `--no-resource-retry` leaves the pending records in the completed stream. An explicit `--decompile-function ADDRESS --resource-retry --json` retries one function with these limits and includes line mappings and stack symbols.
+The default retry policy is deferred, capped at 16 resource retries per image. Ordinary workers finish first. The CLI distributes retries across up to the same number of workers, with one session per worker and the same recovery snapshot. Each retry uses baseline analysis and has 15 seconds and 60,000,000 work units for the whole native request, with a 100,000-instruction limit. `--no-resource-retry` leaves the pending records in the completed stream. An explicit `--decompile-function ADDRESS --resource-retry --json` retries one function with these limits and includes available line mappings and stack symbols.
 
 Records carry `ms` by default; `timings` needs `--timing`. Older streams without `settled` can use `done` as the readiness signal. The library side of the stream is in [Decompiler design](decompiler-design.md#batch-stream).

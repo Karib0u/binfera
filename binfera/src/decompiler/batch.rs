@@ -312,7 +312,7 @@ fn decompile_all_impl(
         };
         let extra = !functions.contains(&address);
         if resource_retry {
-            session.set_limits(super::ResourceLimits::retry())?;
+            session.set_resource_retry_limits();
         }
         let mut decompiled = session.decompile_function(address);
         let poisoned = matches!(&decompiled, Err(crate::decompiler::DecompileError::Native { message, .. })
@@ -327,18 +327,15 @@ fn decompile_all_impl(
                 _ => options.open(bytes)?.0,
             };
             rebuild_time += began.elapsed();
-            session.set_limits(if resource_retry {
-                super::ResourceLimits::retry()
+            if resource_retry {
+                session.set_resource_retry_limits();
             } else {
-                options.limits
-            })?;
+                session.set_limits(options.limits)?;
+            }
             decompiled = session.decompile_function(address);
         }
         if resource_retry {
             session.set_limits(options.limits)?;
-            if let Ok(result) = &mut decompiled {
-                result.notes.push("Completed after a resource-limit retry (60000 ms per phase, 100000 instructions, 200000000 work units).".into());
-            }
         }
         let retry_pending = !resource_retry
             && resource_retries < 16

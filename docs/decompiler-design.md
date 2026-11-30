@@ -104,7 +104,7 @@ Decompilation uses **native recovery**, which adds sources the capa-compatible r
 The Vivisect `/GS` cookie-tail split is skipped: Ghidra keeps the check in its caller.
 
 ??? info "Batch enumeration and jump tables"
-    `--decompile-all` reconciles the compatibility and native inventories. It drops compatibility-only literals, relative-offset tables and internal labels only with native data or flow evidence; uncertain candidates stay. ELF unwind entries are always included. A resource-limited function is retried once at 60 s per phase, 100,000 instructions and 200,000,000 work units, at most 16 times per image, recorded as `resource_retry`.
+    `--decompile-all` reconciles the compatibility and native inventories. It drops compatibility-only literals, relative-offset tables and internal labels only with native data or flow evidence. Uncertain candidates stay. ELF unwind entries are always included. Up to 16 resource-limited functions per image are retried once and recorded as `resource_retry`.
 
     ELF unwind ranges also bound speculative jump tables: a target inside another declared function stops enumeration. A shortened table stays marked incomplete.
 
@@ -114,7 +114,7 @@ The Vivisect `/GS` cookie-tail split is skipped: Ghidra keeps the check in its c
 
 `decompile_all` streams the events the CLI prints as NDJSON ([order and fields](cli.md#decompilation-stream)).
 
-- **Retries.** `BatchOptions.retry` takes `RetryPolicy::{Deferred, Skip, Only(Vec<u64>)}`; `BatchOptions.limits` can tighten the ordinary-attempt budget. Native workers select the retry stage with the hidden, repeatable `--decompile-retry ADDRESS`.
+- **Retries.** `BatchOptions.retry` takes `RetryPolicy::{Deferred, Skip, Only(Vec<u64>)}`. `BatchOptions.limits` can tighten the ordinary-attempt budget. The native CLI distributes deferred addresses across up to the configured worker count using repeatable `--decompile-retry ADDRESS` arguments. Each retry worker opens the recovery snapshot once.
 - **Names before bodies.** `start.names` announces supplied function names. A resource-limited attempt keeps its assembly, calls, references and name, with `retry_pending: true`; a later record for the same address replaces it.
 - **Resolved APIs.** `start.resolved` maps each global the program fills with `GetProcAddress` and a literal name to the API it holds (the same list the session registers as imports), so the viewer shows those slots and calls like imports.
 - **Consumers.** Python's `decompile_all` passes `names`, `retry_pending`, `settled` and replacement records through. The MCP index keeps the last record per address, including its file offset and updated references, and falls back to inventory names when a record has none. Cached streams without these fields stay readable.
@@ -198,7 +198,9 @@ Sub-piece accesses (`x._0_4_`) are rewritten to byte-range reads and counted in 
 
 ## Limits and errors
 
-Defaults are 10 s, 10,000 instructions and 20,000,000 work checkpoints per phase (maximums 60 s, 100,000, 200,000,000). Work is charged for translation, p-code and varnode creation, and rule processing. Mapped bytes, sections, symbols, name lengths and output are bounded too. These are local policy, not upstream defaults.
+Ordinary requests default to 10 s and 20,000,000 work checkpoints per phase, with a 20 s overall deadline and a 10,000-instruction flow limit. The configurable maximums are 60 s per phase, 120 s overall, 200,000,000 work checkpoints per phase and 100,000 instructions. Work is charged for translation, p-code and varnode creation, and rule processing. Mapped bytes, sections, symbols, name lengths and output are bounded too.
+
+Resource retries use a single 15 s deadline and 60,000,000 work checkpoints across native analysis and printing, with a 100,000-instruction limit. Supplied facts apply during the first pass. Retries skip data-symbol reanalysis, speculative return reanalysis and direct callee inference. Ordinary requests also skip enrichment when the first pass hits Ghidra's type propagation iteration limit. They retain the baseline pseudocode and its warnings. Line mappings and stack metadata use any remaining retry budget after the pseudocode is printable.
 
 - **Deadlines are cooperative.** One upstream operation between checkpoints can overshoot. No in-process mechanism can safely kill a stuck C++ thread; a hard boundary would need a separate process.
 - **Exceptions are translated** before leaving C++. An exception out of the action tree discards and rebuilds it, because half-run action groups crash the next request.

@@ -73,7 +73,7 @@ public:
   rust::Vec<CodeRange> emu_writes();
   void emu_clear_writes();
   EmuStop emu_run(uint64_t pc, uint64_t max_steps, uint32_t timeout_ms, rust::Slice<const uint64_t> stops);
-  NativeOutput decompile(uint64_t address, uint32_t timeout_ms, uint32_t max_instructions, uint32_t max_work, uint32_t return_bytes, bool use_cdecl);
+  NativeOutput decompile(uint64_t address, uint32_t timeout_ms, uint32_t max_instructions, uint32_t max_work, uint32_t return_bytes, bool use_cdecl, bool resource_retry);
 };
 std::unique_ptr<Session> new_session(Language language);
 // The embedded prototype pack for one language, read by the Rust side to describe types and callees.
