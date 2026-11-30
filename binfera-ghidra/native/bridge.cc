@@ -4466,10 +4466,10 @@ NativeOutput Session::decompile(uint64_t address, uint32_t timeout_ms, uint32_t 
         result = impl->analyze(fd);
         baseline_errors = impl->errors.str();
       }
-      // Keep the body and its warnings when type propagation could not settle.
-      // Speculative reanalysis can spend the entire budget in pointer simplification.
-      const bool type_recovery_exceeded = fd->isTypeRecoveryExceeded();
-      const bool enrich = !resource_retry && !type_recovery_exceeded;
+      // Reanalyzing Go's runtime types after propagation stalls can exhaust the
+      // work limit in pointer simplification. Keep the first pass in that case.
+      const bool go_type_recovery_exceeded = impl->spec.go_pack && fd->isTypeRecoveryExceeded();
+      const bool enrich = !resource_retry && !go_type_recovery_exceeded;
       // Name the data the first pass found, then analyze again so the names print.
       initial_ms = elapsed(phase);
       phase = Clock::now();

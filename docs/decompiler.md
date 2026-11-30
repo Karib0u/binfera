@@ -219,11 +219,11 @@ Embedded DWARF 4 and 5, in ELF, PE and Mach-O, compressed or not. It supplies fu
 | Limit | Default | Resource retry | Maximum configurable |
 |---|---:|---:|---:|
 | Time per phase | 10 s | Shared deadline | 60 s |
-| Time per native request | 20 s | 15 s | 120 s |
+| Time per native request | 20 s | 25 s | 120 s |
 | Instructions per function | 10,000 | 100,000 | 100,000 |
 | Work units | 20,000,000 per phase | 60,000,000 per request | 200,000,000 per phase |
 
-Ordinary requests give optional analysis phases their own work budgets. If initial type propagation reaches its iteration limit, the first pass's pseudocode is returned with a warning. A resource retry shares its deadline and work across baseline analysis and printing. It skips reanalysis for data symbols, speculative return types and callee prototypes. A function past the instruction limit is retried with its flow truncated and marked incomplete. `--decompile-all` defers functions that hit a work or time limit until the ordinary attempts have settled. [Decompilation stream](cli.md#decompilation-stream)
+Ordinary requests give optional analysis phases their own work budgets. If initial Go type propagation reaches its iteration limit, the first pass's pseudocode is returned with a warning. A resource retry shares its deadline and work across baseline analysis and printing. It skips reanalysis for data symbols, speculative return types and callee prototypes. A function past the instruction limit is retried with its flow truncated and marked incomplete. `--decompile-all` defers functions that hit a work or time limit until the ordinary attempts have settled. [Decompilation stream](cli.md#decompilation-stream)
 
 !!! warning "Not a sandbox"
     Limits are cooperative: a single native operation can overshoot the deadline. The decompiler runs in-process and is not an isolation boundary against an exploit of the native engine.

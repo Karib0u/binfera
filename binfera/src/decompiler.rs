@@ -121,7 +121,7 @@ impl ResourceLimits {
     /// Shared time and work limits for baseline analysis on a resource retry.
     pub fn retry() -> Self {
         Self {
-            timeout_ms: 15_000,
+            timeout_ms: 25_000,
             max_instructions: 100_000,
             max_work: 60_000_000,
         }
