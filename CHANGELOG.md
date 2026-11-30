@@ -4,6 +4,10 @@ Notable changes to binfera. Format follows [Keep a Changelog](https://keepachang
 
 ## [Unreleased]
 
+### Fixed
+
+- **Decompiling mingw x64 programs:** a call followed only by padding up to the next function's unwind entry (mingw's `__stack_chk_fail` and `__report_error`) was treated as returning, so every function with a stack cookie check ran on into the functions after it. On a 1 MB jq build a 46-byte check came out as 657 lines and decompiling the whole file took over half an hour; the check is now 6 lines and the file decompiles in about 30 s. Capability analysis is unchanged: the rule applies to the decompiler's recovery only.
+
 ## [1.1.0] - 2026-11-26
 
 - **Code Origin.** Recognize known malware families and library code offline, then focus on unfamiliar functions.

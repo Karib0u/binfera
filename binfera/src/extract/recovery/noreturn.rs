@@ -23,9 +23,10 @@
 use std::collections::BTreeSet;
 
 use super::decoder;
+use super::decoder::DecodedInstruction;
 use super::decoder::Flow;
-use super::engine::{memory_target, Analysis, Function, SeedKind};
-use super::image::{ImageFormat, LoadedImage};
+use super::engine::{memory_target, Analysis, Function, RecoveryBackend, SeedKind};
+use super::image::{Architecture, ImageFormat, LoadedImage};
 
 /// Literal no-return import names registered by the pinned PE loader
 /// (`vivisect/parsers/pe.py:416-436`, via `addNoReturnApi`). Lowercased here
@@ -188,7 +189,11 @@ fn import_thunk_location(analysis: &Analysis, function: &Function) -> Option<u64
 /// Measured, the theory had it backwards: the gap is usually the *same* gap
 /// upstream has, and not propagating from it is what lets binfera fall
 /// through a call upstream treats as terminal and absorb unrelated code.
-fn function_never_returns(analysis: &Analysis, function: &Function) -> bool {
+fn function_never_returns(
+    analysis: &Analysis,
+    function: &Function,
+    backend: RecoveryBackend,
+) -> bool {
     // A target inside an existing instruction has conflicting decodings.
     // Vivisect keeps the original location's size/flags in codeblocks.py;
     // our alternate stream can instead stop on invalid or privileged bytes.
@@ -232,6 +237,19 @@ fn function_never_returns(analysis: &Analysis, function: &Function) -> bool {
                 .get(&last.next_address)
                 .is_some_and(|kinds| kinds.contains(&SeedKind::Unwind))
         {
+            // Native only: a call followed by nothing but alignment padding up
+            // to another function's unwind entry is a call that does not
+            // return. Compilers never pad a path that is executed into the
+            // next function, so the fallthrough is dead. mingw's
+            // `__stack_chk_fail` (`call [TerminateProcess]`, `nop`s, next
+            // `.pdata` start) is the case that matters: without this every
+            // cookie-checking caller absorbs the code that follows it.
+            // Vivisect has no such rule, so compatibility keeps returning.
+            if backend == RecoveryBackend::Native
+                && ends_in_call_then_padding(analysis, &block.insns)
+            {
+                continue;
+            }
             return false;
         }
         match last.flow {
@@ -253,10 +271,43 @@ fn function_never_returns(analysis: &Analysis, function: &Function) -> bool {
     true
 }
 
+/// x86 alignment padding: `nop`, `xchg ax, ax` and the multi-byte `nop`
+/// forms (`0f 1f /0`), with any run of `66` and `2e` prefixes, as GCC, clang
+/// and MSVC emit between functions. `int3` padding needs no rule: it is
+/// already a terminal leaf.
+fn is_x86_padding(insn: &DecodedInstruction) -> bool {
+    let bytes = insn.bytes.as_slice();
+    let opcode = bytes
+        .iter()
+        .position(|&b| b != 0x66 && b != 0x2e)
+        .map_or(&[][..], |i| &bytes[i..]);
+    matches!(opcode, [0x90]) || matches!(opcode, [0x0f, 0x1f, ..])
+}
+
+/// The leaf ends in a call followed only by padding, in that order, with at
+/// least one padding byte or the call itself as the last instruction.
+fn ends_in_call_then_padding(analysis: &Analysis, insns: &[DecodedInstruction]) -> bool {
+    if !matches!(
+        analysis.image.architecture,
+        Architecture::X86 | Architecture::X64
+    ) {
+        return false;
+    }
+    insns
+        .iter()
+        .rev()
+        .find(|insn| !is_x86_padding(insn))
+        .is_some_and(|insn| matches!(insn.flow, Flow::Call | Flow::IndirectCall))
+}
+
 /// Recompute the full no-return address set from a completed recovery pass.
 /// Returns the union of `seed` (the import locations, which never change) and
 /// every function entry the two propagation rules mark.
-pub(crate) fn propagate(analysis: &Analysis, seed: &BTreeSet<u64>) -> BTreeSet<u64> {
+pub(crate) fn propagate(
+    analysis: &Analysis,
+    seed: &BTreeSet<u64>,
+    backend: RecoveryBackend,
+) -> BTreeSet<u64> {
     let mut result = seed.clone();
     for function in analysis.functions.values() {
         // `checkNoRetApi`: a thunk inherits the no-return status of the
@@ -265,7 +316,7 @@ pub(crate) fn propagate(analysis: &Analysis, seed: &BTreeSet<u64>) -> BTreeSet<u
             result.insert(function.addr);
             continue;
         }
-        if function_never_returns(analysis, function) {
+        if function_never_returns(analysis, function, backend) {
             result.insert(function.addr);
         }
     }
@@ -283,7 +334,7 @@ pub(super) fn completed_function_never_returns(
     // The pinned blob analysis does not register generic.noret.
     matches!(analysis.image.format, ImageFormat::Pe | ImageFormat::Elf)
         && !function.blocks.is_empty()
-        && function_never_returns(analysis, function)
+        && function_never_returns(analysis, function, RecoveryBackend::VivisectCompat)
 }
 
 #[cfg(test)]
