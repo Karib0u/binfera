@@ -2300,6 +2300,14 @@ fn prepopulated_data_skips_the_naming_pass_and_keeps_request_globals(
             output.text
         );
     }
+
+    let unseeded = session.decompile_baseline(0x1010, 5000, 1000, 1000000, false)?;
+    assert_eq!(unseeded.analysis_passes, 1, "{}", unseeded.text);
+    let seeded = session.decompile_baseline(0x1000, 5000, 1000, 1000000, false)?;
+    assert_eq!(seeded.analysis_passes, 1, "{}", seeded.text);
+    assert!(seeded.text.contains("DAT_00002000"), "{}", seeded.text);
+    assert_eq!(seeded.globals.len(), 1, "{}", seeded.text);
+    assert_eq!(seeded.globals[0].name, "DAT_00002000");
     Ok(())
 }
 
