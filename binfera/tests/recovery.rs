@@ -380,7 +380,10 @@ fn native_unwind_boundaries_differ_from_reference_fallthrough() {
         .flat_map(|block| &block.insns)
         .all(|insn| insn.address < 0x1400e1360));
     assert!(analysis.functions.contains_key(&0x1400e1360));
-    assert!(!analysis.is_noreturn_va(0x1400e1300));
+    // 0x1400e1300 is mingw's `__report_error`: `vfprintf`, then `call abort` padded into
+    // the next unwind entry. Native recovery reads that call as terminal; the reference
+    // backend above keeps falling through.
+    assert!(analysis.is_noreturn_va(0x1400e1300));
 }
 
 /// x64 `.pdata` bounds each function: native seeding names no entry strictly inside a row.

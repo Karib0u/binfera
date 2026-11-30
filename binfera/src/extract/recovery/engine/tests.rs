@@ -2358,6 +2358,18 @@ fn native_x64_declaring(
     pdata: &[u8],
     declared: Option<u32>,
 ) -> Analysis {
+    analyze_seeded_image(
+        native_x64_image(text, rdata, pdata, declared),
+        RecoveryBackend::Native,
+        SeedMap::from([(0x1000, BTreeSet::from([SeedKind::EntryPoint]))]),
+        BTreeMap::new(),
+        Vec::new(),
+    )
+    .expect("synthetic native recovery succeeds")
+}
+
+/// The image behind [`native_x64_declaring`].
+fn native_x64_image(text: &[u8], rdata: &[u8], pdata: &[u8], declared: Option<u32>) -> LoadedImage {
     let section =
         |name: &str, address: u64, offset: usize, data: &[u8], execute: bool| MappedSection {
             name: name.to_string(),
@@ -2393,14 +2405,7 @@ fn native_x64_declaring(
         bytes,
     );
     image.pe_exception_directory = declared.map(|declared| (0x3000, declared));
-    analyze_seeded_image(
-        image,
-        RecoveryBackend::Native,
-        SeedMap::from([(0x1000, BTreeSet::from([SeedKind::EntryPoint]))]),
-        BTreeMap::new(),
-        Vec::new(),
-    )
-    .expect("synthetic native recovery succeeds")
+    image
 }
 
 /// Entry `ret`, int3 padding, then `0x1010: xor eax, eax; ret`.
@@ -3177,4 +3182,83 @@ fn starts_inside_an_unwind_row_need_a_name_or_a_call() {
         interior_unwind_starts(&analysis, starts),
         InteriorStarts::default()
     );
+}
+
+/// mingw's `__stack_chk_fail` shape: `0x1020` calls a callee that returns as far as
+/// recovery can tell (`TerminateProcess` in the real one), then `nop` padding runs into
+/// the next unwind entry at `0x1030`. `0x1000` calls it on one path and returns on the
+/// other. `0x1040` is the returning callee.
+fn call_then_padding_text(tail: &[u8]) -> Vec<u8> {
+    // 0x1000: test ecx, ecx; je 0x1009; 0x1004: call 0x1020; 0x1009: xor eax, eax; ret
+    let mut text = vec![
+        0x85, 0xc9, 0x74, 0x05, 0xe8, 0x17, 0, 0, 0, 0x31, 0xc0, 0xc3,
+    ];
+    text.resize(0x20, 0xcc);
+    // 0x1020: the body under test, then nop padding to 0x1030.
+    text.extend_from_slice(tail);
+    text.resize(0x30, 0x90);
+    // 0x1030: xor eax, eax; ret
+    text.extend_from_slice(&[0x31, 0xc0, 0xc3]);
+    text.resize(0x40, 0xcc);
+    // 0x1040: ret
+    text.push(0xc3);
+    text
+}
+
+/// Native recovery of [`call_then_padding_text`], seeded with every `.pdata` start as
+/// `collect_seeds` seeds a real image.
+fn call_then_padding_analysis(tail: &[u8]) -> Analysis {
+    let rows = [(0u32, 0xcu32), (0x20, 0x30), (0x30, 0x33), (0x40, 0x41)];
+    let pdata = runtime_functions(&rows);
+    let declared = u32::try_from(pdata.len()).expect("small test directory");
+    let image = native_x64_image(
+        &call_then_padding_text(tail),
+        &[1, 0, 0, 0],
+        &pdata,
+        Some(declared),
+    );
+    let mut seeds = SeedMap::from([(0x1000, BTreeSet::from([SeedKind::EntryPoint]))]);
+    for (begin, _) in rows {
+        seeds
+            .entry(0x1000 + u64::from(begin))
+            .or_default()
+            .insert(SeedKind::Unwind);
+    }
+    analyze_seeded_image(
+        image,
+        RecoveryBackend::Native,
+        seeds,
+        BTreeMap::new(),
+        Vec::new(),
+    )
+    .expect("synthetic native recovery succeeds")
+}
+
+#[test]
+fn native_call_padded_into_the_next_unwind_entry_does_not_return() {
+    // 0x1020: call 0x1040, then a multi-byte nop (66 0f 1f 44 00 00) and single nops.
+    let tail = [0xe8, 0x1b, 0, 0, 0, 0x66, 0x0f, 0x1f, 0x44, 0, 0];
+    let analysis = call_then_padding_analysis(&tail);
+    assert!(analysis.noreturn.contains(&0x1020));
+    // The caller's call site loses its fallthrough on the next pass.
+    assert!(analysis.noreturn_calls.contains(&0x1004));
+    assert!(!analysis.noreturn.contains(&0x1000));
+    assert!(!analysis.noreturn.contains(&0x1040));
+    // Vivisect has no such rule: the same graph under the compatibility backend returns.
+    let compat = noreturn::propagate(
+        &analysis,
+        &noreturn::seed_addresses(&analysis.image),
+        RecoveryBackend::VivisectCompat,
+    );
+    assert!(!compat.contains(&0x1020));
+}
+
+#[test]
+fn native_plain_code_padded_into_the_next_unwind_entry_still_returns() {
+    // 0x1020: mov eax, 1 -- no call before the padding, so there is no evidence.
+    let tail = [0xb8, 1, 0, 0, 0];
+    let analysis = call_then_padding_analysis(&tail);
+    assert!(analysis.functions.contains_key(&0x1020));
+    assert!(!analysis.noreturn.contains(&0x1020));
+    assert!(!analysis.noreturn_calls.contains(&0x1004));
 }

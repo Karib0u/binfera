@@ -1044,7 +1044,11 @@ fn recover_functions(
     let next = if direct_flow.compatibility {
         direct_flow.known_noreturn.clone()
     } else {
-        noreturn::propagate(analysis, &noreturn::seed_addresses(&analysis.image))
+        noreturn::propagate(
+            analysis,
+            &noreturn::seed_addresses(&analysis.image),
+            backend,
+        )
     };
     for (address, captured) in direct_flow.completed_functions {
         if let Some(function) = analysis.functions.get_mut(&address) {
