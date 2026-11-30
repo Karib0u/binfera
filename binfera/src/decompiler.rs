@@ -1440,7 +1440,7 @@ impl DecompilerSession {
         let facts = BuildFacts::prepare(analysis, names.clone(), convention, None)?;
         let mut session = Self::build(analysis, convention, None, &facts)?;
         session.apply_dwarf(analysis, None);
-        session.prepopulate_data_symbols(analysis)?;
+        session.prepopulate_data_symbols(&facts)?;
         Ok(session)
     }
 
@@ -1927,13 +1927,10 @@ impl DecompilerSession {
         })
     }
 
-    fn prepopulate_data_symbols(&mut self, analysis: &Analysis) -> Result<(), DecompileError> {
+    fn prepopulate_data_symbols(&mut self, facts: &BuildFacts) -> Result<(), DecompileError> {
         let started = Instant::now();
         self.native
-            .prepopulate_data_symbols(
-                &data_symbols::references(analysis),
-                data_symbols::header_end(&analysis.image),
-            )
+            .prepopulate_data_symbols(&facts.data_symbol_references, facts.macho_header_end)
             .map_err(|e| DecompileError::Initialization(e.to_string()))?;
         self.initialization_ms += started.elapsed().as_secs_f64() * 1000.0;
         Ok(())

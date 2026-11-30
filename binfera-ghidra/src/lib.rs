@@ -488,6 +488,13 @@ snapshot_struct!(DebugParameter {
     name: String,
     type_id: u64
 });
+snapshot_struct!(DataSymbolReference {
+    address: u64,
+    size: u32,
+    address_taken: bool,
+    written: bool,
+    mixed_sizes: bool
+});
 
 pub struct Session {
     inner: cxx::UniquePtr<ffi::Session>,

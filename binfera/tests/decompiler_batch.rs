@@ -186,8 +186,8 @@ fn recovery_snapshot_preserves_native_outputs_and_diagnostics() -> anyhow::Resul
         assert!(error.to_string().contains("hash mismatch"));
 
         let mut snapshot = std::fs::read(&cache)?;
-        assert_eq!(&snapshot[..8], b"BNVR0002");
-        snapshot[7] = b'1';
+        assert_eq!(&snapshot[..8], b"BNVR0003");
+        snapshot[7] = b'2';
         std::fs::write(&cache, snapshot)?;
         let error = decompile_all_cached(bytes, &options, &cache, |_| {
             panic!("old snapshot version emitted output")
@@ -196,6 +196,45 @@ fn recovery_snapshot_preserves_native_outputs_and_diagnostics() -> anyhow::Resul
         .ok_or_else(|| anyhow::anyhow!("accepted old snapshot version"))?;
         assert!(error.to_string().contains("version or input hash mismatch"));
     }
+    Ok(())
+}
+
+#[test]
+fn compatible_recovery_snapshot_preserves_prepopulated_data_symbols() -> anyhow::Result<()> {
+    use binfera::decompiler::{decompile_all_cached, prepare_decompile_all};
+    use binfera::extract::recovery::listing::needs_compatibility;
+
+    let mut bytes = FIXTURE.to_vec();
+    // Replace arithmetic with lea rax, [rip + 0x1019]; ret, returning a .rdata string.
+    let address = 0x1dca81000;
+    bytes[0x400..0x408].copy_from_slice(&[0x48, 0x8d, 0x05, 0x19, 0x10, 0, 0, 0xc3]);
+    let literal = b"snapshot data\0";
+    bytes[0x620..0x620 + literal.len()].copy_from_slice(literal);
+
+    let options = BatchOptions::default();
+    let (mut session, native) = options.open(&bytes)?;
+    assert!(needs_compatibility(&native));
+    let serial = session.decompile_function(address)?;
+    assert_eq!(serial.timings.analysis_passes, 1);
+    assert_eq!(serial.globals.len(), 1);
+    assert_eq!(serial.globals[0].name, "s_snapshot_data_1dca82020");
+
+    let directory = tempfile::tempdir()?;
+    let cache = directory.path().join("recovery.bin");
+    assert!(prepare_decompile_all(&bytes, &options, &cache)?);
+    let mut cached = None;
+    decompile_all_cached(&bytes, &options, &cache, |event| {
+        if let BatchEvent::Function(function) = event {
+            if function.address == address {
+                cached = Some(function);
+            }
+        }
+        Ok(())
+    })?;
+    let cached = cached.ok_or_else(|| anyhow::anyhow!("worker did not decompile arithmetic"))?;
+    assert_eq!(cached.timings.map(|t| t.analysis_passes), Some(1));
+    assert_eq!(cached.text.as_deref(), Some(serial.text.as_str()));
+    assert_eq!(cached.globals.as_deref(), Some(serial.globals.as_slice()));
     Ok(())
 }
 
