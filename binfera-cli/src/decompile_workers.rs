@@ -235,19 +235,16 @@ pub(super) fn run(
         }
     }
     emit(out, &serde_json::json!({"type":"settled"}))?;
-    if !cli.no_resource_retry {
+    if !cli.no_resource_retry && !deferred.is_empty() {
         // The retry cap applies to the image, independently of its shard count.
-        let retries = deferred
-            .into_iter()
-            .take(16)
-            .map(|address| {
-                let mut worker = command();
-                worker
-                    .arg("--decompile-retry")
-                    .arg(format!("0x{address:x}"));
-                worker
-            })
-            .collect();
+        const MAX_RETRIES: usize = 16;
+        let retry_workers = jobs.min(deferred.len()).min(MAX_RETRIES);
+        let mut retries: Vec<_> = (0..retry_workers).map(|_| command()).collect();
+        for (index, address) in deferred.into_iter().take(MAX_RETRIES).enumerate() {
+            retries[index % retry_workers]
+                .arg("--decompile-retry")
+                .arg(format!("0x{address:x}"));
+        }
         run_stage(retries, jobs, |event| {
             match event["type"].as_str() {
                 Some("start" | "settled") => {}

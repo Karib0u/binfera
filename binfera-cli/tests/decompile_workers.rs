@@ -95,7 +95,7 @@ fn default_workers_are_reserved_for_larger_batches() {
 }
 
 #[test]
-fn retry_only_selects_one_address_and_uses_longer_limits() {
+fn retry_only_selects_multiple_addresses_in_one_session() {
     let input =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/decompiler/fixtures.dll");
     let export =
@@ -114,16 +114,25 @@ fn retry_only_selects_one_address_and_uses_longer_limits() {
             .unwrap(),
     )
     .unwrap();
-    let address = start["functions"][0].as_u64().unwrap();
-    assert!(export.function_name(address).is_some());
+    let addresses: Vec<_> = start["functions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .take(2)
+        .map(|value| value.as_u64().unwrap())
+        .collect();
+    assert_eq!(addresses.len(), 2);
+    assert!(addresses
+        .iter()
+        .all(|&address| export.function_name(address).is_some()));
     let output = Command::new(env!("CARGO_BIN_EXE_binfera"))
         .arg(&input)
-        .args([
-            "--decompile-all",
-            "--decompile-retry",
-            &format!("0x{address:x}"),
-            "--timing",
-        ])
+        .args(["--decompile-all", "--timing"])
+        .args(
+            addresses
+                .iter()
+                .flat_map(|address| ["--decompile-retry".to_owned(), format!("0x{address:x}")]),
+        )
         .output()
         .unwrap();
     assert!(
@@ -138,9 +147,19 @@ fn retry_only_selects_one_address_and_uses_longer_limits() {
         .collect();
     assert_eq!(events[1]["type"], "settled");
     let records: Vec<_> = events.iter().filter(|v| v["type"] == "function").collect();
-    assert_eq!(records.len(), 1);
-    assert_eq!(records[0]["address"], address);
-    assert_eq!(records[0]["resource_retry"], true);
-    assert!(records[0]["text"].is_string());
-    assert!(records[0]["timings"].is_object());
+    assert_eq!(records.len(), addresses.len());
+    for (record, address) in records.iter().zip(addresses) {
+        assert_eq!(record["address"], address);
+        assert_eq!(record["resource_retry"], true);
+        assert!(record["text"].is_string());
+        let timings = &record["timings"];
+        assert_eq!(
+            timings["initialization_ms"],
+            records[0]["timings"]["initialization_ms"]
+        );
+        assert_eq!(timings["analysis_passes"], 1);
+        for phase in ["data_ms", "returns_ms", "inference_ms"] {
+            assert_eq!(timings[phase].as_f64(), Some(0.0));
+        }
+    }
 }

@@ -415,6 +415,7 @@ mod ffi {
             max_work: u32,
             return_bytes: u32,
             use_cdecl: bool,
+            resource_retry: bool,
         ) -> Result<NativeOutput>;
     }
 }
@@ -887,6 +888,28 @@ impl Session {
             max_work,
             return_bytes,
             cdecl,
+            false,
+        )
+    }
+
+    /// Decompile with supplied facts, skipping enrichment passes and sharing the
+    /// time and work budgets across analysis and printing.
+    pub fn decompile_baseline(
+        &mut self,
+        address: u64,
+        timeout_ms: u32,
+        max_instructions: u32,
+        max_work: u32,
+        cdecl: bool,
+    ) -> Result<NativeOutput, Error> {
+        self.inner.pin_mut().decompile(
+            address,
+            timeout_ms,
+            max_instructions,
+            max_work,
+            0,
+            cdecl,
+            true,
         )
     }
 }

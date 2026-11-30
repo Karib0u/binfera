@@ -49,13 +49,24 @@ void charge(uint64_t work) {
   budget.remaining -= work;
 }
 struct BudgetGuard {
-  // \p overall caps the whole request, so phases that each get a fresh budget cannot stack
-  // into minutes of wall time for one function.
-  BudgetGuard(uint32_t ms, uint32_t work, std::chrono::steady_clock::time_point overall = std::chrono::steady_clock::time_point::max()) {
+  uint64_t *shared_work;
+  bool enabled;
+  // Retries keep the remaining work between phases. The deadline also spans those phases.
+  BudgetGuard(uint32_t ms, uint32_t work, std::chrono::steady_clock::time_point overall,
+              uint64_t *shared_work, bool enabled)
+      : shared_work(shared_work), enabled(enabled) {
+    if (!enabled) return;
     const auto phase = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
-    budget = {true, false, work, phase < overall ? phase : overall, ""};
+    budget = {true, false, shared_work ? *shared_work : work, std::min(phase, overall), ""};
   }
-  ~BudgetGuard() { budget.active = false; }
+  BudgetGuard(BudgetGuard &&other) noexcept : shared_work(other.shared_work), enabled(other.enabled) {
+    other.enabled = false;
+  }
+  ~BudgetGuard() {
+    if (!enabled) return;
+    if (shared_work) *shared_work = budget.remaining;
+    budget.active = false;
+  }
 };
 // Convert Ghidra's non-std exceptions before CXX's std::exception boundary.
 template<class F> auto checked(F f) -> decltype(f()) {
@@ -1010,6 +1021,7 @@ static void collectStackFrame(Funcdata *fd, AddrSpace *stack, rust::Vec<binfera:
     return offset < next->offset + int64_t(next->size) ? &*next : nullptr;
   };
   for (auto it = fd->beginOpAll(); it != fd->endOpAll(); ++it) {
+    binfera_check();
     const PcodeOp *op = it->second;
     const auto code = op->code();
     // Phi nodes and call side effects are not instructions touching the slot.
@@ -1082,6 +1094,7 @@ static void collectCallArguments(Funcdata *fd, AddrSpace *stack, rust::Vec<binfe
   bool pushes = false;
   try { pushes = fd->getArch()->translate->getRegister("ESP").size == 4; } catch (...) {}
   for (int4 i = 0; i < fd->numCalls(); ++i) {
+    binfera_check();
     const FuncCallSpecs *call = fd->getCallSpecs(i);
     if (!call->isInputLocked()) continue;
     const PcodeOp *op = call->getOp();
@@ -4355,7 +4368,8 @@ rust::String Session::validate_go_pack(rust::Str os, uint32_t minor, uint32_t ma
                         " failures=" + std::to_string(failures) + " unallocated=" + std::to_string(unallocated) + report);
   });
 }
-NativeOutput Session::decompile(uint64_t address, uint32_t timeout_ms, uint32_t max_instructions, uint32_t max_work, uint32_t return_bytes, bool use_cdecl) {
+NativeOutput Session::decompile(uint64_t address, uint32_t timeout_ms, uint32_t max_instructions,
+                                uint32_t max_work, uint32_t return_bytes, bool use_cdecl, bool resource_retry) {
   std::lock_guard<std::mutex> lock(engine_mutex);
   return checked([&] {
     impl->ready();
@@ -4406,11 +4420,15 @@ NativeOutput Session::decompile(uint64_t address, uint32_t timeout_ms, uint32_t 
       impl->invalidateInferred("instruction limit");
       impl->inference_max_instructions = max_instructions;
     }
-    // Each phase gets the full budget: a heavy callee inference must not starve
-    // or lose the selected function's own analysis.
-    // The request as a whole may take at most twice one phase's budget.
-    const auto overall = std::chrono::steady_clock::now() + std::chrono::milliseconds(uint64_t(timeout_ms) * 2);
-    const auto fresh = [&] { return BudgetGuard(timeout_ms, max_work, overall); };
+    // Ordinary requests give optional analysis its own phase budget. Retries
+    // spend one budget on the selected function, including instruction truncation and printing.
+    const auto overall = std::chrono::steady_clock::now() +
+        std::chrono::milliseconds(uint64_t(timeout_ms) * (resource_retry ? 1 : 2));
+    uint64_t remaining_work = max_work;
+    const auto phaseBudget = [&](uint32_t work = 0, bool enabled = true) {
+      return BudgetGuard(timeout_ms, work ? work : max_work, overall,
+                         resource_retry ? &remaining_work : nullptr, enabled);
+    };
     const auto attempt = [&](bool truncate) -> NativeOutput {
     impl->analysis_passes = 0;
     impl->inference_cache_hits = 0;
@@ -4443,11 +4461,15 @@ NativeOutput Session::decompile(uint64_t address, uint32_t timeout_ms, uint32_t 
       int4 result;
       std::string baseline_errors;
       {
-        auto guard = fresh();
+        auto guard = phaseBudget();
         impl->prepareRequestedWrapper(fd, max_instructions);
         result = impl->analyze(fd);
         baseline_errors = impl->errors.str();
       }
+      // Reanalyzing Go's runtime types after propagation stalls can exhaust the
+      // work limit in pointer simplification. Keep the first pass in that case.
+      const bool go_type_recovery_exceeded = impl->spec.go_pack && fd->isTypeRecoveryExceeded();
+      const bool enrich = !resource_retry && !go_type_recovery_exceeded;
       // Name the data the first pass found, then analyze again so the names print.
       initial_ms = elapsed(phase);
       phase = Clock::now();
@@ -4456,7 +4478,7 @@ NativeOutput Session::decompile(uint64_t address, uint32_t timeout_ms, uint32_t 
       bool reanalyzing = false;
       const auto runInference = [&](bool *fixed_outputs) {
         try {
-          auto guard = fresh();
+          auto guard = phaseBudget();
           inferred = impl->inferDirect(fd, fixed_outputs);
           reanalyzing = inferred != 0;
           if (inferred) result = impl->analyze(fd);
@@ -4473,7 +4495,7 @@ NativeOutput Session::decompile(uint64_t address, uint32_t timeout_ms, uint32_t 
       double early_inference_ms = 0;
       const auto forwarder = impl->variadic_forwarders.find(address);
       // The symbols are not part of the supplied facts: they live for this request only.
-      if (result >= 0 && impl->addDataSymbols(fd)) {
+      if (enrich && result >= 0 && impl->addDataSymbols(fd)) {
         // Keep the data-first pass for call discovery and for return heuristics
         // that read the data-typed caller. Fixed x64 callers with no return hint
         // can apply data names and inferred prototypes in the same re-analysis.
@@ -4495,12 +4517,12 @@ NativeOutput Session::decompile(uint64_t address, uint32_t timeout_ms, uint32_t 
         }
         if (!combined) {
           try {
-            auto guard = fresh();
+            auto guard = phaseBudget();
             result = impl->analyze(fd);
           } catch (const BudgetExceeded &) {
             impl->release(fd);
             impl->dropDataSymbols();
-            auto guard = fresh();
+            auto guard = phaseBudget();
             result = impl->analyze(fd);
           }
           inference_finished &= result >= 0;
@@ -4510,14 +4532,14 @@ NativeOutput Session::decompile(uint64_t address, uint32_t timeout_ms, uint32_t 
       data_ms = elapsed(phase) - early_inference_ms;
       phase = Clock::now();
       Datatype *hinted_return = nullptr;
-      const int4 scalar_float_bytes = result >= 0 && baseline_errors.empty() &&
+      const int4 scalar_float_bytes = enrich && result >= 0 && baseline_errors.empty() &&
           impl->spec.sla == sla_arm64_bytes && !impl->spec.go_pack &&
           !proto.isOutputLocked() && !proto.isInputLocked() && !proto.isModelLocked()
           ? impl->aarch64ScalarReturnBytes(fd) : 0;
-      const bool boolean_return = return_bytes == 1 && impl->spec.wide &&
+      const bool boolean_return = enrich && return_bytes == 1 && impl->spec.wide &&
           impl->spec.sla == sla_x64_bytes && impl->booleanByteReturns(fd);
       bool forwarded_return = false;
-      if (result >= 0 && forwarder != impl->variadic_forwarders.end() && proto.isDotdotdot() &&
+      if (enrich && result >= 0 && forwarder != impl->variadic_forwarders.end() && proto.isDotdotdot() &&
           !proto.isOutputLocked() && !proto.isNoReturn()) {
         auto *callee = arch.symboltab->getGlobalScope()->queryFunction(
             Address(arch.getDefaultCodeSpace(), forwarder->second));
@@ -4527,7 +4549,7 @@ NativeOutput Session::decompile(uint64_t address, uint32_t timeout_ms, uint32_t 
           // Unknown callees inside it still leave the semantic type uncertain.
           Impl::AnalysisState original_callee(callee);
           try {
-            auto guard = fresh();
+            auto guard = phaseBudget();
             bool valid = impl->analyze(callee) >= 0 && impl->errors.str().empty();
             for (auto it = arch.commentdb->beginComment(callee->getAddress());
                  it != arch.commentdb->endComment(callee->getAddress()); ++it)
@@ -4550,7 +4572,7 @@ NativeOutput Session::decompile(uint64_t address, uint32_t timeout_ms, uint32_t 
           impl->errors.str(baseline_errors);
         }
       }
-      const bool undefined_high = result >= 0 && !impl->spec.wide && return_bytes != 8 &&
+      const bool undefined_high = enrich && result >= 0 && !impl->spec.wide && return_bytes != 8 &&
           !proto.isOutputLocked() && impl->undefinedHighReturns(fd);
       if (scalar_float_bytes) {
         hinted_return = arch.types->getBase(scalar_float_bytes, TYPE_FLOAT);
@@ -4558,12 +4580,12 @@ NativeOutput Session::decompile(uint64_t address, uint32_t timeout_ms, uint32_t 
         hinted_return = arch.types->getBase(4, TYPE_UNKNOWN);
       } else if (boolean_return) {
         hinted_return = arch.types->getBase(1, TYPE_BOOL);
-      } else if (return_bytes == 1 && !impl->spec.wide && fd->numCalls() == 1) {
+      } else if (enrich && return_bytes == 1 && !impl->spec.wide && fd->numCalls() == 1) {
         const auto *call = fd->getCallSpecs(0);
         if (call->isOutputLocked() && !call->isNoReturn() && call->getOutputType()->getSize() == 4 &&
             call->getOutputType()->getMetatype() != TYPE_VOID)
           hinted_return = call->getOutputType();
-      } else if (!hinted_return && (return_bytes == 4 || return_bytes == 8)) {
+      } else if (enrich && !hinted_return && (return_bytes == 4 || return_bytes == 8)) {
         hinted_return = arch.types->getBase(return_bytes, TYPE_UNKNOWN);
       }
       if (result >= 0 && hinted_return && !proto.isNoReturn() && !proto.isOutputLocked() &&
@@ -4579,13 +4601,13 @@ NativeOutput Session::decompile(uint64_t address, uint32_t timeout_ms, uint32_t 
         proto.setInputLock(forwarded_return);
         proto.setModelLock(cdecl_applied || model_locked);
         return_applied = true;
-        auto guard = fresh();
+        auto guard = phaseBudget();
         result = impl->analyze(fd);
         baseline_errors = impl->errors.str();
       }
       returns_ms = elapsed(phase);
       phase = Clock::now();
-      if (!inference_finished) runInference(nullptr);
+      if (enrich && !inference_finished) runInference(nullptr);
       if (!skipped.empty()) {
         // Enrichment is optional: drop it. Callee analysis leaves the selected function's own
         // analysis as it was, so only a limit hit while redoing that one needs it done again.
@@ -4593,7 +4615,7 @@ NativeOutput Session::decompile(uint64_t address, uint32_t timeout_ms, uint32_t 
         inferred = 0;
         if (reanalyzing) {
           impl->release(fd);
-          auto guard = fresh();
+          auto guard = phaseBudget();
           result = impl->analyze(fd);
         } else {
           impl->errors.str(baseline_errors);
@@ -4631,9 +4653,9 @@ NativeOutput Session::decompile(uint64_t address, uint32_t timeout_ms, uint32_t 
       OutputBuffer buffer;
       NativeOutput response;
       response.initial_ms = initial_ms;
-      response.data_ms = data_ms;
-      response.returns_ms = returns_ms;
-      response.inference_ms = inference_ms;
+      response.data_ms = enrich ? data_ms : 0;
+      response.returns_ms = enrich ? returns_ms : 0;
+      response.inference_ms = enrich ? inference_ms : 0;
       response.analysis_passes = impl->analysis_passes;
       response.inference_cache_hits = impl->inference_cache_hits;
       response.inference_cache_misses = impl->inference_cache_misses;
@@ -4665,7 +4687,7 @@ NativeOutput Session::decompile(uint64_t address, uint32_t timeout_ms, uint32_t 
       if (cdecl_applied)
         response.warnings.push_back("The x86 cdecl calling convention was inferred from recursive caller stack cleanup.");
       {
-        BudgetGuard guard(timeout_ms, impl->print_work_limit ? impl->print_work_limit : max_work, overall);
+        auto guard = phaseBudget(impl->print_work_limit);
         binfera_check();
         PrinterReset reset{arch.print, &impl->errors};
         std::ostream output(&buffer);
@@ -4691,9 +4713,11 @@ NativeOutput Session::decompile(uint64_t address, uint32_t timeout_ms, uint32_t 
       // A second, marked-up print, kept only to map output lines back to instruction addresses.
       // Best effort: a failure here must never affect the plain text above.
       {
+        auto guard = phaseBudget(0, resource_retry);
         PrinterReset reset{arch.print, &impl->errors};
         OutputBuffer marked;
         std::ostream markedOut(&marked);
+        if (resource_retry) markedOut.exceptions(std::ios::badbit | std::ios::failbit);
         try {
           arch.print->setOutputStream(&markedOut);
           arch.print->setMarkup(true);
@@ -4701,16 +4725,16 @@ NativeOutput Session::decompile(uint64_t address, uint32_t timeout_ms, uint32_t 
           configurePrinter(arch.print);
           arch.print->docFunction(fd);
           std::vector<std::pair<uint32_t, uint64_t>> ops;
-          for (auto it = fd->beginOpAll(); it != fd->endOpAll(); ++it)
+          for (auto it = fd->beginOpAll(); it != fd->endOpAll(); ++it) {
+            binfera_check();
             ops.emplace_back(it->second->getTime(), it->second->getAddr().getOffset());
+          }
           // Bytes, not a string: identifiers in the markup need not be valid UTF-8.
           for (char ch : marked.str()) response.markup.push_back(static_cast<uint8_t>(ch));
           for (const auto &op : ops) {
             response.op_times.push_back(op.first);
             response.op_addrs.push_back(op.second);
           }
-        } catch (const BudgetExceeded &) {
-          throw;
         } catch (...) {
           // Leave the mapping out; the plain text is unaffected.
           arch.print->clear();
@@ -4805,16 +4829,14 @@ NativeOutput Session::decompile(uint64_t address, uint32_t timeout_ms, uint32_t 
       }
       // Best effort, like the marked-up print: the pseudocode does not depend on it.
       try {
+        auto guard = phaseBudget(0, resource_retry);
         if (auto *stack = arch.getStackSpace()) collectStackFrame(fd, stack, response.frame);
-      } catch (const BudgetExceeded &) {
-        throw;
       } catch (...) {
         response.frame.clear();
       }
       try {
+        auto guard = phaseBudget(0, resource_retry);
         if (auto *stack = arch.getStackSpace()) collectCallArguments(fd, stack, response.call_args, response.call_pops);
-      } catch (const BudgetExceeded &) {
-        throw;
       } catch (...) {
         response.call_args.clear();
         response.call_pops.clear();

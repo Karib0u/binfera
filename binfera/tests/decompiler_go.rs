@@ -102,6 +102,29 @@ fn register_abi_names_signatures_and_goroutine() -> anyhow::Result<()> {
 }
 
 #[test]
+fn pcvalue_returns_baseline_when_type_recovery_reaches_its_limit() -> anyhow::Result<()> {
+    let address = entry(REGISTER_ABI, "runtime.pcvalue")?;
+    let mut session = DecompilerSession::from_bytes(REGISTER_ABI)?;
+    let ordinary = session.decompile_function(address)?;
+    assert!(ordinary.text.contains("runtime.pcvalue("));
+    assert!(ordinary.text.contains("runtime.panicBounds();"));
+    assert!(!ordinary.text.contains("runtime.morestack"));
+    assert!(ordinary.incomplete);
+    assert!(ordinary
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("Type propagation algorithm not settling")));
+    assert_eq!(ordinary.timings.analysis_passes, 1);
+    session.set_resource_retry_limits();
+    let retry = session.decompile_function(address)?;
+    assert_eq!(retry.text, ordinary.text);
+    assert_eq!(retry.timings.analysis_passes, 1);
+    assert_eq!(retry.timings.data_ms, 0.0);
+    assert_eq!(retry.timings.inference_ms, 0.0);
+    Ok(())
+}
+
+#[test]
 fn earlier_batch_functions_do_not_change_global_labels() -> anyhow::Result<()> {
     let address = entry(REGISTER_ABI, "runtime.mallocgcSmallScanHeader")?;
     let isolated = DecompilerSession::from_bytes(REGISTER_ABI)?.decompile_function(address)?;

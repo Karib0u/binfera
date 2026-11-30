@@ -529,6 +529,30 @@ mod native {
                     "    BlockBasic *parent = op->code() == CPUI_MULTIEQUAL ? op->getParent() : (BlockBasic *)0;\n    if (parent != (BlockBasic *)0) data.opUninsert(op);\n    data.opSetOpcode(op,CPUI_INT_ADD);\n    data.opSetAllInput(op,paramlist);\n    if (parent != (BlockBasic *)0) data.opInsertBegin(op,parent);\n",
                 );
             }
+            if name == "ruleaction" {
+                // Most phi comparisons fail without descending into another phi. Read the
+                // root inputs in place and reserve the vectors for nested inputs and marks.
+                replace(
+                    &mut code,
+                    "  for(int4 i=0;i<op->numInput();++i)\n    matchlist.push_back(op->getIn(i));\n  for(int4 i=0;i<op->numInput();++i) { // Find base branch to match\n    copyr = matchlist[i];",
+                    "  const int4 root_inputs = op->numInput();\n  for(int4 i=0;i<root_inputs;++i) { // Find base branch to match\n    copyr = op->getIn(i);",
+                );
+                replace(
+                    &mut code,
+                    "  op->getOut()->setMark();\n  skiplist.push_back(op->getOut());\n  while( j < matchlist.size() ) {\n    copyr = matchlist[j++];",
+                    "  Varnode *root = op->getOut();\n  root->setMark();\n  while (j < root_inputs || size_t(j - root_inputs) < matchlist.size()) {\n    copyr = j < root_inputs ? op->getIn(j) : matchlist[j - root_inputs];\n    ++j;",
+                );
+                replace(
+                    &mut code,
+                    "    for(j=0;j<skiplist.size();++j) { // Collapse everything in the skiplist",
+                    "    skiplist.insert(skiplist.begin(), root);\n    for(j=0;j<skiplist.size();++j) { // Collapse everything in the skiplist",
+                );
+                replace(
+                    &mut code,
+                    "  for(j=0;j<skiplist.size();++j)\n    skiplist[j]->clearMark();",
+                    "  root->clearMark();\n  for(j=0;j<skiplist.size();++j)\n    skiplist[j]->clearMark();",
+                );
+            }
             if name == "action" {
                 replace(
                     &mut code,

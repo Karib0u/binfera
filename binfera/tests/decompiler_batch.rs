@@ -447,8 +447,11 @@ fn limited_functions_settle_before_retries_and_retain_their_names() -> anyhow::R
         assert!(first.name.is_some());
         assert!(!first.asm.is_empty());
         assert!(events[settled + 1..].iter().any(|event| matches!(event,
-            BatchEvent::Function(f) if f.address == first.address && f.resource_retry == Some(true)
-                && f.retry_pending.is_none() && f.text.as_ref().is_some_and(|t| !t.is_empty()))));
+        BatchEvent::Function(f) if f.address == first.address && f.resource_retry == Some(true)
+            && f.retry_pending.is_none() && f.text.as_ref().is_some_and(|t| !t.is_empty())
+            && f.notes.as_ref().is_some_and(|notes| notes.iter().any(|note|
+                note == "Completed after a resource-limit retry using baseline analysis."
+            )))));
     }
     let skipped = collect(BatchOptions {
         retry: RetryPolicy::Skip,

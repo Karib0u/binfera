@@ -118,12 +118,12 @@ impl Default for ResourceLimits {
 }
 
 impl ResourceLimits {
-    /// Limits used by an explicit or deferred resource retry.
+    /// Shared time and work limits for baseline analysis on a resource retry.
     pub fn retry() -> Self {
         Self {
-            timeout_ms: 60_000,
+            timeout_ms: 25_000,
             max_instructions: 100_000,
-            max_work: 200_000_000,
+            max_work: 60_000_000,
         }
     }
 }
@@ -463,6 +463,7 @@ pub struct DecompilerSession {
     resolved_imports: BTreeMap<u64, String>,
     initialization_ms: f64,
     limits: ResourceLimits,
+    resource_retry: bool,
     convention: CallingConvention,
     /// The type archive as C declarations, read on the first unit request.
     unit_pack: std::cell::OnceCell<ctypes::Pack>,
@@ -1918,6 +1919,7 @@ impl DecompilerSession {
             resolved_imports: resolved,
             initialization_ms: started.elapsed().as_secs_f64() * 1000.0,
             limits: ResourceLimits::default(),
+            resource_retry: false,
             convention,
             unit_pack: std::cell::OnceCell::new(),
         })
@@ -2177,7 +2179,14 @@ impl DecompilerSession {
             return Err(DecompileError::Request("limits must be nonzero and at most 60000 ms, 100000 instructions, 200000000 work units".into()));
         }
         self.limits = limits;
+        self.resource_retry = false;
         Ok(())
+    }
+
+    /// Use a shared request budget for baseline decompilation until `set_limits` is called.
+    pub fn set_resource_retry_limits(&mut self) {
+        self.limits = ResourceLimits::retry();
+        self.resource_retry = true;
     }
 
     /// Decompile one function or a set and wrap the text in a unit a C compiler accepts
@@ -2324,17 +2333,26 @@ impl DecompilerSession {
         } else {
             0
         };
-        let output = self
-            .native
-            .decompile_with_hints(
+        let limits = self.limits;
+        let output = if self.resource_retry {
+            self.native.decompile_baseline(
                 address,
-                self.limits.timeout_ms,
-                self.limits.max_instructions,
-                self.limits.max_work,
+                limits.timeout_ms,
+                limits.max_instructions,
+                limits.max_work,
+                cdecl,
+            )
+        } else {
+            self.native.decompile_with_hints(
+                address,
+                limits.timeout_ms,
+                limits.max_instructions,
+                limits.max_work,
                 return_bytes,
                 cdecl,
             )
-            .map_err(error)?;
+        }
+        .map_err(error)?;
         self.warnings.extend(output.file_warnings);
         self.warnings.sort();
         self.warnings.dedup();
@@ -2360,6 +2378,9 @@ impl DecompilerSession {
         }
         let incomplete = output.incomplete || !warnings.is_empty();
         let mut notes = output.notes;
+        if self.resource_retry {
+            notes.push("Completed after a resource-limit retry using baseline analysis.".into());
+        }
         // Inferred types remain a quality limitation even without native errors.
         notes.push("Types and prototypes without supplied signatures are inferred; validate pseudocode against machine code.".into());
         let mut line_addresses = line_addresses(
