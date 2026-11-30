@@ -22,6 +22,10 @@ const MAX_WORK: usize = 1_000_000;
 const MAX_CANDIDATES: usize = 16_000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(
+    all(feature = "decompiler", not(target_arch = "wasm32")),
+    derive(serde::Deserialize)
+)]
 pub struct UnwindAction {
     pub state: i32,
     pub to_state: i32,
@@ -29,6 +33,10 @@ pub struct UnwindAction {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(
+    all(feature = "decompiler", not(target_arch = "wasm32")),
+    derive(serde::Deserialize)
+)]
 pub struct CatchHandler {
     pub address: u64,
     pub adjectives: u32,
@@ -40,6 +48,10 @@ pub struct CatchHandler {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(
+    all(feature = "decompiler", not(target_arch = "wasm32")),
+    derive(serde::Deserialize)
+)]
 pub struct TryBlock {
     pub low: i32,
     pub high: i32,
@@ -48,12 +60,20 @@ pub struct TryBlock {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(
+    all(feature = "decompiler", not(target_arch = "wasm32")),
+    derive(serde::Deserialize)
+)]
 pub struct IpState {
     pub address: u64,
     pub state: i32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(
+    all(feature = "decompiler", not(target_arch = "wasm32")),
+    derive(serde::Deserialize)
+)]
 pub struct FunctionInfo {
     pub address: u64,
     pub magic: u32,
@@ -111,6 +131,10 @@ impl FunctionInfo {
 }
 
 #[derive(Clone, Debug, Default)]
+#[cfg_attr(
+    all(feature = "decompiler", not(target_arch = "wasm32")),
+    derive(Serialize, serde::Deserialize)
+)]
 pub struct ExceptionInfo {
     pub functions: BTreeMap<u64, FunctionInfo>,
     pub diagnostics: Vec<String>,

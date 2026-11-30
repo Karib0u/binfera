@@ -8,6 +8,10 @@ use super::image::LoadedImage;
 const MAX_ENTRIES: usize = 65_536;
 
 #[derive(Default)]
+#[cfg_attr(
+    all(feature = "decompiler", not(target_arch = "wasm32")),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(crate) struct Metadata {
     pub functions: BTreeMap<u64, String>,
     pub signatures: BTreeMap<u64, String>,

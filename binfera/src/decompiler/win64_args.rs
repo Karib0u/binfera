@@ -25,6 +25,10 @@ const OUTGOING_STACK: i64 = 0x20;
 const INCOMING_STACK: i64 = 0x28;
 
 #[derive(Default)]
+#[cfg_attr(
+    all(feature = "decompiler", not(target_arch = "wasm32")),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(super) struct Calls {
     pub variadic: Vec<(u64, u64, u64, u32)>,
     /// Fixed callees and how many stack arguments follow their four register arguments.

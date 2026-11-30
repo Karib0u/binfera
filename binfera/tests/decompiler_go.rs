@@ -27,6 +27,17 @@ fn entry(sample: &[u8], name: &str) -> anyhow::Result<u64> {
 }
 
 #[test]
+fn overlapping_globals_do_not_leak_between_requests() -> anyhow::Result<()> {
+    let mut session = DecompilerSession::from_pe(REGISTER_ABI)?;
+    let scan_header = entry(REGISTER_ABI, "runtime.mallocgcSmallScanHeader")?;
+    let noscan = entry(REGISTER_ABI, "runtime.mallocgcSmallNoscan")?;
+    let first = session.decompile_function(scan_header)?.text;
+    session.decompile_function(noscan)?;
+    assert_eq!(session.decompile_function(scan_header)?.text, first);
+    Ok(())
+}
+
+#[test]
 fn register_abi_names_signatures_and_goroutine() -> anyhow::Result<()> {
     let mut session = DecompilerSession::from_bytes(REGISTER_ABI)?;
     let output = session.decompile_function(entry(REGISTER_ABI, "main.readFirst")?)?;
