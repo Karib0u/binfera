@@ -4840,7 +4840,6 @@ NativeOutput Session::decompile(uint64_t address, uint32_t timeout_ms, uint32_t 
       } catch (...) {
         response.call_args.clear();
         response.call_pops.clear();
-        response.call_pops.clear();
       }
       if (temporary_input_lock) proto.setInputLock(false);
       impl->release(fd);

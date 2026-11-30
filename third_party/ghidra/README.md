@@ -42,6 +42,8 @@ and asserts each original hook occurs exactly once before changing it:
 - `sleigh.cc`: load the embedded SLA stream instead of opening a runtime file;
   check the request budget before translating an instruction.
 - `action.cc`: check the budget at action iterations and p-code rule processing.
+- `ruleaction.cc`: in `RuleMultiCollapse`, read root phi inputs directly and
+  allocate work vectors only for nested inputs or when collapsing the phi.
 - `subflow.cc`: concatenate split structure fields relative to the original aggregate
   storage. A field's smaller register join cannot cover its following fields, as seen
   when forwarding a Go rune, string and error result.
