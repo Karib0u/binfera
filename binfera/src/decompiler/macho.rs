@@ -53,10 +53,9 @@ fn signature(encoding: &str) -> Option<(ValueType, Vec<ValueType>)> {
     (!parameters.contains(&ValueType::Void)).then_some((result, parameters))
 }
 
-pub(super) fn selector_stubs(
-    analysis: &Analysis,
-    metadata: &Metadata,
-) -> BTreeMap<u64, (String, u64, u64)> {
+pub(super) type SelectorStubs = BTreeMap<u64, (String, u64, u64)>;
+
+pub(super) fn selector_stubs(analysis: &Analysis, metadata: &Metadata) -> SelectorStubs {
     let mut stubs = BTreeMap::new();
     if analysis.image.architecture != Architecture::AArch64 {
         return stubs;
@@ -116,6 +115,8 @@ pub(super) fn apply(
     session: &mut DecompilerSession,
     analysis: &Analysis,
     metadata: &Metadata,
+    thunks: &BTreeMap<u64, String>,
+    selector_stubs: SelectorStubs,
 ) -> Result<(), DecompileError> {
     let init = |e: binfera_ghidra::Error| DecompileError::Initialization(e.to_string());
     for (address, encoding) in &metadata.signatures {
@@ -204,7 +205,6 @@ pub(super) fn apply(
             }
         }
     }
-    let thunks = super::import_thunks(analysis);
     for (address, import) in analysis.image.import_locations.iter().chain(thunks.iter()) {
         let Some((library, name)) = import.rsplit_once('.') else {
             continue;
@@ -247,7 +247,7 @@ pub(super) fn apply(
             .set_signature(*address, result, parameters)
             .map_err(init)?;
     }
-    for (address, (_, branch, slot)) in selector_stubs(analysis, metadata) {
+    for (address, (_, branch, slot)) in selector_stubs {
         session
             .native
             .add_tail_call(address, branch, slot)

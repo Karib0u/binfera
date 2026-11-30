@@ -1,13 +1,16 @@
 //! Ephemeral recovery handoff between the CLI parent and its persistent workers.
 //! The private file belongs to one invocation of the same executable.
 use super::*;
+use crate::decompiler::PreparedSessionFacts;
 use sha2::{Digest, Sha256};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
-const MAGIC: &[u8; 8] = b"BNVR0001";
+const MAGIC: &[u8; 8] = b"BNVR0002";
+const MAX_SNAPSHOT_SIZE: usize = 1_073_741_824;
+
 fn config() -> impl bincode::config::Config {
-    bincode::config::standard().with_limit::<1_073_741_824>()
+    bincode::config::standard().with_limit::<MAX_SNAPSHOT_SIZE>()
 }
 fn error(error: impl std::fmt::Display) -> DecompileError {
     DecompileError::Input(format!("worker recovery snapshot: {error}"))
@@ -40,23 +43,31 @@ pub fn prepare_with_signature_jobs(
     }
     let repaired = crate::extract::elf::without_corrupt_section_headers(bytes);
     let bytes = repaired.as_deref().unwrap_or(bytes);
-    let (mut session, native) = options.open_recovered(bytes, None, signature_jobs)?;
+    let (facts, mut native) = options.prepare(bytes, signature_jobs)?;
     let mut output = BufWriter::new(std::fs::File::create(path).map_err(error)?);
     output.write_all(MAGIC).map_err(error)?;
     output.write_all(&Sha256::digest(bytes)).map_err(error)?;
     bincode::serde::encode_into_std_write(options_key(options), &mut output, config())
         .map_err(error)?;
-    bincode::serde::encode_into_std_write(&native, &mut output, config()).map_err(error)?;
     let compatible = selection::needs_compatibility(&native);
-    bincode::serde::encode_into_std_write(compatible, &mut output, config()).map_err(error)?;
-    if compatible {
-        let (listed, rejected) = selection::select_analysis(bytes, native, &mut session);
-        bincode::serde::encode_into_std_write((&listed, &rejected), &mut output, config())
-            .map_err(error)?;
+    // The listing carries its own instruction table when compatibility runs. Native registration
+    // uses recovered function blocks and prepared facts, so it needs no second copy of the table.
+    let instructions = compatible.then(|| std::mem::take(&mut native.instructions));
+    bincode::serde::encode_into_std_write((&native, &facts, compatible), &mut output, config())
+        .map_err(error)?;
+    if let Some(instructions) = instructions {
+        native.instructions = instructions;
     }
-    bincode::serde::encode_into_std_write(&session.warnings, &mut output, config())
+    let (listed, rejected, warnings) = facts.select_analysis(bytes, native);
+    if compatible {
+        bincode::serde::encode_into_std_write(listed, &mut output, config()).map_err(error)?;
+    }
+    bincode::serde::encode_into_std_write((&rejected, &warnings), &mut output, config())
         .map_err(error)?;
     output.flush().map_err(error)?;
+    if output.get_ref().metadata().map_err(error)?.len() > MAX_SNAPSHOT_SIZE as u64 {
+        return Err(error("snapshot exceeds size limit"));
+    }
     Ok(true)
 }
 
@@ -66,30 +77,33 @@ pub(super) fn open(
     path: &Path,
 ) -> Result<(DecompilerSession, Analysis, BTreeSet<u64>), DecompileError> {
     let started = std::time::Instant::now();
-    let mut input = BufReader::new(std::fs::File::open(path).map_err(error)?);
+    let file = std::fs::File::open(path).map_err(error)?;
+    if file.metadata().map_err(error)?.len() > MAX_SNAPSHOT_SIZE as u64 {
+        return Err(error("snapshot exceeds size limit"));
+    }
+    let mut input = BufReader::new(file);
     let mut header = [0u8; 40];
     input.read_exact(&mut header).map_err(error)?;
     if &header[..8] != MAGIC || header[8..] != Sha256::digest(bytes)[..] {
         return Err(error("version or input hash mismatch"));
     }
     let saved_options: String =
-        bincode::serde::decode_from_std_read(&mut input, config()).map_err(error)?;
+        bincode::serde::decode_from_reader(&mut input, config()).map_err(error)?;
     if saved_options != options_key(options) {
         return Err(error("input options mismatch"));
     }
-    let native: Analysis =
-        bincode::serde::decode_from_std_read(&mut input, config()).map_err(error)?;
-    let (mut session, native) = options.open_recovered(bytes, Some(native), Jobs::SERIAL)?;
-    let compatible: bool =
-        bincode::serde::decode_from_std_read(&mut input, config()).map_err(error)?;
-    let (analysis, rejected) = if compatible {
-        let (listed, rejected) =
-            bincode::serde::decode_from_std_read(&mut input, config()).map_err(error)?;
-        (listed, rejected)
+    let (native, facts, compatible): (Analysis, PreparedSessionFacts, bool) =
+        bincode::serde::decode_from_reader(&mut input, config()).map_err(error)?;
+    let mut session = facts.open(&native)?;
+    let analysis = if compatible {
+        drop(native);
+        bincode::serde::decode_from_reader(&mut input, config()).map_err(error)?
     } else {
-        (native, BTreeSet::new())
+        native
     };
-    session.warnings = bincode::serde::decode_from_std_read(&mut input, config()).map_err(error)?;
+    let (rejected, warnings): (_, Vec<String>) =
+        bincode::serde::decode_from_reader(&mut input, config()).map_err(error)?;
+    session.warnings.extend(warnings);
     session.initialization_ms = started.elapsed().as_secs_f64() * 1000.0;
     Ok((session, analysis, rejected))
 }

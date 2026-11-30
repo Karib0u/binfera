@@ -30,6 +30,10 @@ const MAX_SLOTS: usize = 1024;
 const MAX_NAME: usize = 4096;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    all(feature = "decompiler", not(target_arch = "wasm32")),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct Class {
     /// The demangled class name, `net::TcpChannel`.
     pub name: String,
@@ -41,6 +45,10 @@ pub struct Class {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    all(feature = "decompiler", not(target_arch = "wasm32")),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct VfTable {
     /// The first slot.
     pub address: u64,
@@ -55,6 +63,10 @@ pub struct VfTable {
 
 /// The class a virtual function belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    all(feature = "decompiler", not(target_arch = "wasm32")),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct Method {
     pub class: usize,
     /// The offset of the table it was found in, in that class: where `this` points.
@@ -62,6 +74,10 @@ pub struct Method {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(
+    all(feature = "decompiler", not(target_arch = "wasm32")),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct Rtti {
     pub classes: Vec<Class>,
     pub vftables: Vec<VfTable>,

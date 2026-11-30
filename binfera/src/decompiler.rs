@@ -28,9 +28,12 @@ use crate::target::{Abi, Compiler, TargetProfile};
 
 mod batch;
 pub use batch::{
-    decompile_all, decompile_all_cached, decompile_all_with_signature_jobs, prepare_decompile_all,
-    prepare_decompile_all_with_signature_jobs, BatchEvent, BatchFunction, BatchOptions,
+    decompile_all, decompile_all_with_signature_jobs, BatchEvent, BatchFunction, BatchOptions,
     FunctionGraph, GraphBlock, GraphEdge, GraphEdgeKind, InstructionRow, Reference, RetryPolicy,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use batch::{
+    decompile_all_cached, prepare_decompile_all, prepare_decompile_all_with_signature_jobs,
 };
 
 mod code_pointer_slots;
@@ -44,6 +47,7 @@ mod golang_names;
 mod leaf_effects;
 mod macho;
 mod memset_loops;
+mod prepared;
 mod resolved_imports;
 mod rust;
 mod stack_protector;
@@ -57,6 +61,9 @@ mod win64_args;
 
 pub use crate::extract::recovery::listing::rejected_compatibility_entries;
 use crate::extract::recovery::listing::{aarch64_import_thunk, aarch64_pointer, import_thunks};
+use prepared::{
+    BuildFacts, ElfFacts, FormatFacts, GoFacts, MachoFacts, PeFacts, PreparedSessionFacts,
+};
 pub use unit::{Guess, Unit, UnitFunction};
 
 /// Ghidra 12.1.4 Function ID data for x64 and x86 Visual Studio runtimes; see `sigs/FID.md`.
@@ -130,6 +137,7 @@ impl ResourceLimits {
 /// Go programs (`x86-64-golang.cspec`, `x86-32-golang.cspec`) use Go's register ABI from Go 1.17 on
 /// amd64 and its stack ABI otherwise, on either platform; imports keep the platform's C convention.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(serde::Deserialize))]
 #[serde(rename_all = "snake_case")]
 pub enum CallingConvention {
     SystemVArm,
@@ -480,20 +488,23 @@ impl DecompilerSession {
         bytes: &[u8],
         arch: Option<&str>,
     ) -> Result<(Self, Analysis), DecompileError> {
-        Self::open_bytes(bytes, arch, Jobs::SERIAL)
+        let started = Instant::now();
+        let (facts, analysis) = Self::prepare_bytes(bytes, arch, Jobs::SERIAL)?;
+        let session = facts.open_timed(&analysis, started)?;
+        Ok((session, analysis))
     }
 
-    fn open_bytes(
+    fn prepare_bytes(
         bytes: &[u8],
         arch: Option<&str>,
         signature_jobs: Jobs,
-    ) -> Result<(Self, Analysis), DecompileError> {
+    ) -> Result<(PreparedSessionFacts, Analysis), DecompileError> {
         if crate::extract::looks_like_macho(bytes) {
-            Self::open_macho(bytes, arch)
+            Self::prepare_macho(bytes, arch)
         } else if bytes.starts_with(b"\x7fELF") {
-            Self::open_elf(bytes)
+            Self::prepare_elf(bytes)
         } else {
-            Self::open_pe_recovered(bytes, None, signature_jobs)
+            Self::prepare_pe(bytes, signature_jobs)
         }
     }
 
@@ -502,6 +513,15 @@ impl DecompilerSession {
         bytes: &[u8],
         convention: CallingConvention,
     ) -> Result<(Self, Analysis), DecompileError> {
+        let (facts, analysis) = Self::prepare_shellcode(bytes, convention)?;
+        let session = facts.open(&analysis)?;
+        Ok((session, analysis))
+    }
+
+    fn prepare_shellcode(
+        bytes: &[u8],
+        convention: CallingConvention,
+    ) -> Result<(PreparedSessionFacts, Analysis), DecompileError> {
         let architecture = match convention {
             CallingConvention::WindowsX86 | CallingConvention::SystemVX86 => Architecture::X86,
             CallingConvention::WindowsX64 | CallingConvention::SystemVX64 => Architecture::X64,
@@ -516,32 +536,31 @@ impl DecompilerSession {
         }
         let analysis = recovery::analyze_shellcode_native(bytes, architecture)
             .map_err(DecompileError::recovery)?;
-        let mut session = Self::from_analysis(&analysis, &BTreeMap::new(), convention)?;
-        session.warnings.push(
-            "Raw code has no platform metadata; the calling convention is supplied by the caller."
-                .into(),
-        );
-        Ok((session, analysis))
+        let facts = PreparedSessionFacts::new(
+            &analysis,
+            BTreeMap::new(),
+            convention,
+            None,
+            FormatFacts::Raw,
+        )?;
+        Ok((facts, analysis))
     }
 
     /// Parse and recover once. Native SLEIGH, not iced-x86, translates the
     /// requested function. Existing callers can avoid recovery via from_analysis.
     pub fn from_pe(bytes: &[u8]) -> Result<Self, DecompileError> {
-        Self::open_pe_recovered(bytes, None, Jobs::SERIAL).map(|(session, _)| session)
+        let started = Instant::now();
+        let (facts, analysis) = Self::prepare_pe(bytes, Jobs::SERIAL)?;
+        facts.open_timed(&analysis, started)
     }
 
-    fn open_pe_recovered(
+    fn prepare_pe(
         bytes: &[u8],
-        recovered: Option<Analysis>,
         signature_jobs: Jobs,
-    ) -> Result<(Self, Analysis), DecompileError> {
-        let started = Instant::now();
+    ) -> Result<(PreparedSessionFacts, Analysis), DecompileError> {
         // A malformed import directory only costs the imports, with a warning.
-        let image = match recovered.as_ref() {
-            Some(analysis) => analysis.image.clone(),
-            None => LoadedImage::parse_partial(bytes)
-                .map_err(|e| DecompileError::Input(e.to_string()))?,
-        };
+        let image =
+            LoadedImage::parse_partial(bytes).map_err(|e| DecompileError::Input(e.to_string()))?;
         validate_image(&image)?;
         let image_base = image.image_base;
         let imports_skipped = image.imports_skipped;
@@ -562,11 +581,8 @@ impl DecompilerSession {
         {
             return Err(DecompileError::Unsupported("managed PE image".into()));
         }
-        let analysis = match recovered {
-            Some(analysis) => analysis,
-            None => recovery::analyze_image(bytes, image, recovery::RecoveryBackend::Native)
-                .map_err(DecompileError::recovery)?,
-        };
+        let analysis = recovery::analyze_image(bytes, image, recovery::RecoveryBackend::Native)
+            .map_err(DecompileError::recovery)?;
         let go = golang::parse(&analysis.image);
         let mut profile = TargetProfile::of_pe(&analysis.image, bytes);
         if go.is_some() {
@@ -590,17 +606,14 @@ impl DecompilerSession {
                     .entry(*address)
                     .or_insert_with(|| display_import(name));
             }
-            let mut session = Self::build(&analysis, &names, convention, None)?;
-            for (address, name) in thunks {
-                if let Some(function) = import_function(convention, &name) {
-                    session
-                        .native
-                        .apply_prototype(address, function)
-                        .map_err(|e| DecompileError::Initialization(e.to_string()))?;
-                }
-            }
-            session.apply_dwarf(&analysis);
-            return Ok((session, analysis));
+            let facts = PreparedSessionFacts::new(
+                &analysis,
+                names,
+                convention,
+                None,
+                FormatFacts::PeOther(thunks),
+            )?;
+            return Ok((facts, analysis));
         }
         if !cfg!(target_arch = "wasm32")
             && !signature_jobs.is_serial()
@@ -754,49 +767,100 @@ impl DecompilerSession {
                     .map(|(address, function)| (*address, function.name.clone())),
             );
         }
-        let mut session = Self::build(&analysis, &names, convention, go.as_ref())?;
-        if analysis.image.architecture == Architecture::X64 && go.is_none() {
-            let ranges = recovery::unwind_extents(&analysis.image)
+        let unwind_ranges = (analysis.image.architecture == Architecture::X64 && go.is_none())
+            .then(|| {
+                recovery::unwind_extents(&analysis.image)
+                    .into_iter()
+                    .collect()
+            });
+        let delphi_labels = crate::delphi::Rtti::read(&analysis.image)
+            .classes
+            .into_iter()
+            .map(|class| (class.vmt, format!("{}::VMT", class.name)))
+            .collect();
+        let pe = PeFacts {
+            recognized,
+            conflicts,
+            libraries,
+            thunks,
+            cookie_checks,
+            export_addresses,
+            dll_entry,
+            rtti,
+            methods,
+            ecx_this,
+            delphi_labels,
+            unwind_ranges,
+        };
+        let facts = PreparedSessionFacts::new(
+            &analysis,
+            names,
+            convention,
+            go,
+            FormatFacts::Pe(Box::new(pe)),
+        )?;
+        Ok((facts, analysis))
+    }
+
+    fn apply_pe(
+        &mut self,
+        analysis: &Analysis,
+        go: Option<&GoFacts>,
+        facts: PeFacts,
+    ) -> Result<(), DecompileError> {
+        let PeFacts {
+            recognized,
+            conflicts,
+            libraries,
+            thunks,
+            cookie_checks,
+            export_addresses,
+            dll_entry,
+            rtti,
+            methods,
+            ecx_this,
+            delphi_labels,
+            unwind_ranges,
+        } = facts;
+        let wide = self.convention.wide();
+        if let Some(unwind_ranges) = unwind_ranges {
+            let ranges = unwind_ranges
                 .into_iter()
-                .filter(|&(start, end)| session.in_code(start) && session.in_code(end - 1))
+                .filter(|&(start, end)| self.in_code(start) && self.in_code(end - 1))
                 .collect();
-            session
-                .native
+            self.native
                 .set_function_ranges(&unambiguous_ranges(ranges))
                 .map_err(|error| DecompileError::Initialization(error.to_string()))?;
         }
-        for class in crate::delphi::Rtti::read(&analysis.image).classes {
-            let _ = session.native.add_label(
-                class.vmt,
-                &format!("{}::VMT", class.name),
-                if wide { 8 } else { 4 },
-            );
+        for (address, label) in delphi_labels {
+            let _ = self
+                .native
+                .add_label(address, &label, if wide { 8 } else { 4 });
         }
         // Only entries inside file-backed executable memory are registered with the engine.
-        let registered = |session: &Self, address: u64| session.in_code(address);
         let recognized: BTreeMap<u64, String> = recognized
             .into_iter()
-            .filter(|(address, _)| registered(&session, *address))
+            .filter(|(address, _)| self.in_code(*address))
             .collect();
         let libraries: BTreeMap<u64, String> = libraries
             .into_iter()
-            .filter(|(address, _)| registered(&session, *address))
+            .filter(|(address, _)| self.in_code(*address))
             .collect();
         let thunks: BTreeMap<u64, String> = thunks
             .into_iter()
-            .filter(|(address, _)| registered(&session, *address))
+            .filter(|(address, _)| self.in_code(*address))
             .collect();
         let conflicts: BTreeMap<u64, Vec<String>> = conflicts
             .into_iter()
-            .filter(|(address, _)| registered(&session, *address))
+            .filter(|(address, _)| self.in_code(*address))
             .collect();
         let cookie_checks: Vec<u64> = cookie_checks
             .into_iter()
-            .filter(|address| registered(&session, *address))
+            .filter(|address| self.in_code(*address))
             .collect();
         let export_addresses: Vec<(u64, String)> = export_addresses
             .into_iter()
-            .filter(|(address, _)| registered(&session, *address))
+            .filter(|(address, _)| self.in_code(*address))
             .collect();
         for (address, name) in &recognized {
             // Naming a runtime function also types it when the archives know it. A demangled C++
@@ -804,8 +868,7 @@ impl DecompilerSession {
             if name.len() > 256 {
                 continue;
             }
-            session
-                .native
+            self.native
                 .apply_prototype(*address, name)
                 .map_err(|error| {
                     DecompileError::Initialization(format!(
@@ -814,8 +877,7 @@ impl DecompilerSession {
                 })?;
         }
         for address in &cookie_checks {
-            session
-                .native
+            self.native
                 .apply_prototype(*address, "__security_check_cookie")
                 .map_err(|error| {
                     DecompileError::Initialization(format!(
@@ -825,8 +887,7 @@ impl DecompilerSession {
         }
         for (address, import) in &thunks {
             if let Some(function) = system_import_function(import) {
-                session
-                    .native
+                self.native
                     .apply_prototype(*address, function)
                     .map_err(|error| {
                         DecompileError::Initialization(format!(
@@ -841,8 +902,7 @@ impl DecompilerSession {
             // Decorated C++ names never match an archive function, and the lookup key is bounded.
             let plain = name.len() <= 256 && !name.contains(['?', '@']);
             if plain && !thunks.contains_key(address) && !recognized.contains_key(address) {
-                session
-                    .native
+                self.native
                     .apply_prototype(*address, name)
                     .map_err(|error| {
                         DecompileError::Initialization(format!(
@@ -852,8 +912,7 @@ impl DecompilerSession {
             }
         }
         for (address, name) in &libraries {
-            session
-                .native
+            self.native
                 .apply_prototype(*address, name)
                 .map_err(|error| {
                     DecompileError::Initialization(format!(
@@ -862,7 +921,7 @@ impl DecompilerSession {
                 })?;
             // Apply runtime prototypes only to validated FLIRT matches.
             if let Some((result, parameters)) = runtime_prototype(name, wide) {
-                session.set_signature(*address, result, &parameters)?;
+                self.set_signature(*address, result, &parameters)?;
             }
         }
         // Effect models need a name from a validated source, FLIRT or Function ID.
@@ -870,8 +929,7 @@ impl DecompilerSession {
         let mut applied_fixups = BTreeMap::new();
         for (address, name) in libraries.iter().chain(recognized.iter()) {
             if let Some(fixup) = effects::call_fixup(name, wide) {
-                session
-                    .native
+                self.native
                     .set_call_fixup(*address, fixup)
                     .map_err(|error| {
                         DecompileError::Initialization(format!(
@@ -890,8 +948,7 @@ impl DecompilerSession {
                 .map(|name| effects::call_fixup(name, wide));
             if let Some(Some(fixup)) = fixups.next() {
                 if fixups.all(|other| other == Some(fixup)) {
-                    session
-                        .native
+                    self.native
                         .set_call_fixup(*address, fixup)
                         .map_err(|error| {
                             DecompileError::Initialization(format!(
@@ -920,21 +977,19 @@ impl DecompilerSession {
             .chain(export_addresses.iter().map(|(address, _)| address))
             .copied()
             .collect();
-        session.inherit_through_jump_stubs(&analysis, &applied_fixups, &stub_names, &typed)?;
+        self.inherit_through_jump_stubs(analysis, &applied_fixups, &stub_names, &typed)?;
         if let Some(entry) = dll_entry {
-            session.set_signature(
+            self.set_signature(
                 entry,
                 ValueType::I32,
                 &[ValueType::Pointer, ValueType::U32, ValueType::Pointer],
             )?;
         }
-        if let Some(go) = &go {
-            session.apply_go(&analysis, go)?;
+        if let Some(go) = go {
+            self.apply_go(analysis, go)?;
         }
-        session.apply_rtti(&rtti, &methods, &ecx_this);
-        session.initialization_ms = started.elapsed().as_secs_f64() * 1000.0;
-        session.apply_dwarf(&analysis);
-        Ok((session, analysis))
+        self.apply_rtti(&rtti, &methods, &ecx_this);
+        Ok(())
     }
 
     /// MSVC incremental-link stubs are a single direct jump, so they keep the
@@ -1072,22 +1127,13 @@ impl DecompilerSession {
     /// Parse and recover a supported native ELF image. Symbols and resolved PLT
     /// stubs supply names; available architecture-specific archives supply types.
     pub fn from_elf(bytes: &[u8]) -> Result<Self, DecompileError> {
-        Self::open_elf(bytes).map(|(session, _)| session)
+        let (facts, analysis) = Self::prepare_elf(bytes)?;
+        facts.open(&analysis)
     }
 
-    fn open_elf(bytes: &[u8]) -> Result<(Self, Analysis), DecompileError> {
-        Self::open_elf_recovered(bytes, None)
-    }
-
-    fn open_elf_recovered(
-        bytes: &[u8],
-        recovered: Option<Analysis>,
-    ) -> Result<(Self, Analysis), DecompileError> {
-        let analysis = match recovered {
-            Some(analysis) => analysis,
-            None => recovery::analyze_with_backend(bytes, recovery::RecoveryBackend::Native)
-                .map_err(DecompileError::recovery)?,
-        };
+    fn prepare_elf(bytes: &[u8]) -> Result<(PreparedSessionFacts, Analysis), DecompileError> {
+        let analysis = recovery::analyze_with_backend(bytes, recovery::RecoveryBackend::Native)
+            .map_err(DecompileError::recovery)?;
         let go = golang::parse(&analysis.image);
         let mut profile = TargetProfile::of(&analysis.image);
         if go.is_some() {
@@ -1161,14 +1207,12 @@ impl DecompilerSession {
                     .map(|(address, function)| (*address, function.name.clone())),
             );
         }
-        let mut session = Self::build(&analysis, &names, convention, go.as_ref())?;
-        if matches!(
+        let mips = matches!(
             analysis.image.architecture,
             Architecture::Mips | Architecture::MipsBe
-        ) {
-            let bias = analysis.image.load_bias;
-            let gp = elf
-                .syms
+        );
+        let mips_gp = if mips {
+            elf.syms
                 .iter()
                 .find(|s| elf.strtab.get_at(s.st_name) == Some("_gp"))
                 .map(|s| s.st_value)
@@ -1179,59 +1223,91 @@ impl DecompilerSession {
                             .find(|d| d.d_tag == 3)
                             .map(|d| d.d_val + 0x7ff0)
                     })
-                });
-            if let Some(gp) = gp {
-                session
-                    .native
-                    .set_register_value(0, 0xffff_ffff, "gp", gp.wrapping_add(bias))
-                    .map_err(|e| DecompileError::Initialization(e.to_string()))?;
-            }
-            if elf.header.e_flags & 6 != 0 {
-                for &address in analysis.functions.keys() {
-                    session
-                        .native
-                        .set_register_value(address, address + 4, "t9", address)
-                        .map_err(|e| DecompileError::Initialization(e.to_string()))?;
-                }
-            }
-        }
+                })
+                .map(|gp| gp.wrapping_add(analysis.image.load_bias))
+        } else {
+            None
+        };
         // Bare System V ELF headers are common on static Linux binaries. An explicit other
         // OS must not inherit Linux's syscall numbering merely because its C ABI is System V.
-        let ranges: Vec<_> = recovery::elf_unwind_ranges(bytes, &analysis.image)
-            .into_iter()
-            .collect();
-        session
-            .native
-            .set_function_ranges(&unambiguous_ranges(ranges))
-            .map_err(|error| DecompileError::Initialization(error.to_string()))?;
         let os = crate::extract::loader::elf_os::detect_elf_os(bytes);
-        session.import_thunks.extend(thunks.keys().copied());
-        if os != "linux" && os != "unknown" {
-            session
-                .native
-                .set_linux_syscalls(false)
-                .map_err(|error| DecompileError::Initialization(error.to_string()))?;
+        let elf = ElfFacts {
+            pc_fixups: if convention == CallingConvention::SystemVX86 {
+                names
+                    .keys()
+                    .copied()
+                    .filter(|address| effects::gcc_x86_call_fixup(&names[address]).is_some())
+                    .collect()
+            } else {
+                Vec::new()
+            },
+            symbols,
+            thunks,
+            ranges: recovery::elf_unwind_ranges(bytes, &analysis.image)
+                .into_iter()
+                .collect(),
+            mips_gp,
+            mips_set_t9: mips && elf.header.e_flags & 6 != 0,
+            linux_syscalls: os == "linux" || os == "unknown",
+        };
+        let facts =
+            PreparedSessionFacts::new(&analysis, names, convention, go, FormatFacts::Elf(elf))?;
+        Ok((facts, analysis))
+    }
+
+    fn apply_elf(
+        &mut self,
+        analysis: &Analysis,
+        names: &BTreeMap<u64, String>,
+        go: Option<&GoFacts>,
+        facts: ElfFacts,
+    ) -> Result<(), DecompileError> {
+        let init = |e: binfera_ghidra::Error| DecompileError::Initialization(e.to_string());
+        let ElfFacts {
+            symbols,
+            thunks,
+            pc_fixups,
+            ranges,
+            mips_gp,
+            mips_set_t9,
+            linux_syscalls,
+        } = facts;
+        if let Some(gp) = mips_gp {
+            self.native
+                .set_register_value(0, 0xffff_ffff, "gp", gp)
+                .map_err(init)?;
         }
-        if convention == CallingConvention::SystemVX86 {
-            for (address, name) in &names {
-                if let Some(fixup) = effects::gcc_x86_call_fixup(name) {
-                    if session.in_code(*address) {
-                        session
-                            .native
-                            .set_call_fixup(*address, fixup)
-                            .map_err(|error| {
-                                DecompileError::Initialization(format!(
-                                    "{fixup} fixup for {name} at {address:#x}: {error}"
-                                ))
-                            })?;
-                    }
+        if mips_set_t9 {
+            for &address in analysis.functions.keys() {
+                self.native
+                    .set_register_value(address, address + 4, "t9", address)
+                    .map_err(init)?;
+            }
+        }
+        self.native
+            .set_function_ranges(&unambiguous_ranges(ranges))
+            .map_err(init)?;
+        self.import_thunks.extend(thunks.keys().copied());
+        if !linux_syscalls {
+            self.native.set_linux_syscalls(false).map_err(init)?;
+        }
+        for address in pc_fixups {
+            let name = &names[&address];
+            if let Some(fixup) = effects::gcc_x86_call_fixup(name) {
+                if self.in_code(address) {
+                    self.native
+                        .set_call_fixup(address, fixup)
+                        .map_err(|error| {
+                            DecompileError::Initialization(format!(
+                                "{fixup} fixup for {name} at {address:#x}: {error}"
+                            ))
+                        })?;
                 }
             }
         }
         for (address, name) in &thunks {
-            if session.in_code(*address) {
-                session
-                    .native
+            if self.in_code(*address) {
+                self.native
                     .apply_prototype(*address, name)
                     .map_err(|error| {
                         DecompileError::Initialization(format!(
@@ -1243,9 +1319,8 @@ impl DecompilerSession {
         // Like Ghidra's archive analyzer, a function the image defines under a C library name
         // (a wrapper, or a rootkit's hook of `access`) takes that function's prototype.
         for (address, name) in &symbols {
-            if name.len() <= 256 && !thunks.contains_key(address) && session.in_code(*address) {
-                session
-                    .native
+            if name.len() <= 256 && !thunks.contains_key(address) && self.in_code(*address) {
+                self.native
                     .apply_prototype(*address, name)
                     .map_err(|error| {
                         DecompileError::Initialization(format!(
@@ -1254,31 +1329,23 @@ impl DecompilerSession {
                     })?;
             }
         }
-        if let Some(go) = &go {
-            session.apply_go(&analysis, go)?;
+        if let Some(go) = go {
+            self.apply_go(analysis, go)?;
         }
-        session.apply_dwarf(&analysis);
-        Ok((session, analysis))
+        Ok(())
     }
 
     /// Open a thin or universal Mach-O. Automatic selection follows fat-header order.
     pub fn from_macho(bytes: &[u8], arch: Option<&str>) -> Result<Self, DecompileError> {
-        Self::open_macho(bytes, arch).map(|(session, _)| session)
+        let (facts, analysis) = Self::prepare_macho(bytes, arch)?;
+        facts.open(&analysis)
     }
 
-    fn open_macho(bytes: &[u8], arch: Option<&str>) -> Result<(Self, Analysis), DecompileError> {
-        Self::open_macho_recovered(bytes, arch, None)
-    }
-
-    fn open_macho_recovered(
+    fn prepare_macho(
         bytes: &[u8],
         arch: Option<&str>,
-        recovered: Option<Analysis>,
-    ) -> Result<(Self, Analysis), DecompileError> {
-        let analysis = match recovered {
-            Some(analysis) => analysis,
-            None => recovery::analyze_macho(bytes, arch).map_err(DecompileError::recovery)?,
-        };
+    ) -> Result<(PreparedSessionFacts, Analysis), DecompileError> {
+        let analysis = recovery::analyze_macho(bytes, arch).map_err(DecompileError::recovery)?;
         let go = golang::parse(&analysis.image);
         let mut profile = TargetProfile::of(&analysis.image);
         if go.is_some() {
@@ -1302,28 +1369,47 @@ impl DecompilerSession {
         }
         let (slice, _) = crate::extract::image::select_macho_slice(bytes, arch)
             .map_err(|e| DecompileError::Input(e.to_string()))?;
-        let mut metadata = crate::extract::loader::macho_metadata::read(slice, &analysis.image);
+        let metadata = crate::extract::loader::macho_metadata::read(slice, &analysis.image);
         names.extend(metadata.functions.clone());
-        for (address, (name, _, _)) in macho::selector_stubs(&analysis, &metadata) {
-            names.insert(address, name);
+        let selector_stubs = macho::selector_stubs(&analysis, &metadata);
+        for (address, (name, _, _)) in &selector_stubs {
+            names.insert(*address, name.clone());
         }
-        let mut session = Self::build(&analysis, &names, convention, go.as_ref())?;
-        session
-            .native
+        let macho = MachoFacts {
+            metadata,
+            thunks,
+            selector_stubs,
+        };
+        let facts =
+            PreparedSessionFacts::new(&analysis, names, convention, go, FormatFacts::Macho(macho))?;
+        Ok((facts, analysis))
+    }
+
+    fn apply_macho(
+        &mut self,
+        analysis: &Analysis,
+        go: Option<&GoFacts>,
+        facts: MachoFacts,
+    ) -> Result<(), DecompileError> {
+        let MachoFacts {
+            mut metadata,
+            thunks,
+            selector_stubs,
+        } = facts;
+        self.native
             .set_linux_syscalls(false)
             .map_err(|e| DecompileError::Initialization(e.to_string()))?;
         for (address, import) in &thunks {
-            if session.in_code(*address) {
-                if let Some(name) = import_function(convention, import) {
-                    session
-                        .native
+            if self.in_code(*address) {
+                if let Some(name) = import_function(self.convention, import) {
+                    self.native
                         .apply_prototype(*address, name)
                         .map_err(|e| DecompileError::Initialization(e.to_string()))?;
                 }
             }
         }
-        if let Some(go) = &go {
-            session.apply_go(&analysis, go)?;
+        if let Some(go) = go {
+            self.apply_go(analysis, go)?;
         }
         for (address, label) in &metadata.labels {
             let size = if metadata.cfstrings.contains_key(label) {
@@ -1331,16 +1417,14 @@ impl DecompilerSession {
             } else {
                 8
             };
-            session
-                .native
+            self.native
                 .add_label(*address, label, size)
                 .map_err(|e| DecompileError::Initialization(e.to_string()))?;
         }
-        session.cfstrings = std::mem::take(&mut metadata.cfstrings);
-        macho::apply(&mut session, &analysis, &metadata)?;
-        session.warnings.extend(metadata.diagnostics);
-        session.apply_dwarf(&analysis);
-        Ok((session, analysis))
+        self.cfstrings = std::mem::take(&mut metadata.cfstrings);
+        macho::apply(self, analysis, &metadata, &thunks, selector_stubs)?;
+        self.warnings.extend(metadata.diagnostics);
+        Ok(())
     }
 
     /// Reuse binfera's loaded bytes, recovered entry points and no-return set.
@@ -1350,107 +1434,26 @@ impl DecompilerSession {
         names: &BTreeMap<u64, String>,
         convention: CallingConvention,
     ) -> Result<Self, DecompileError> {
-        let mut session = Self::build(analysis, names, convention, None)?;
-        session.apply_dwarf(analysis);
+        let facts = BuildFacts::prepare(analysis, names.clone(), convention, None)?;
+        let mut session = Self::build(analysis, convention, None, &facts)?;
+        session.apply_dwarf(analysis, None);
         Ok(session)
-    }
-
-    fn from_recovered(
-        bytes: &[u8],
-        arch: Option<&str>,
-        analysis: Analysis,
-    ) -> Result<(Self, Analysis), DecompileError> {
-        if crate::extract::looks_like_macho(bytes) {
-            Self::open_macho_recovered(bytes, arch, Some(analysis))
-        } else if bytes.starts_with(b"\x7fELF") {
-            Self::open_elf_recovered(bytes, Some(analysis))
-        } else {
-            Self::open_pe_recovered(bytes, Some(analysis), Jobs::SERIAL)
-        }
     }
 
     /// [`Self::from_analysis`], for a Go binary: its release selects the default model and the
     /// standard library signatures, and must be set before any function is registered.
     fn build(
         analysis: &Analysis,
-        names: &BTreeMap<u64, String>,
         convention: CallingConvention,
         go: Option<&GoBinary>,
+        facts: &BuildFacts,
     ) -> Result<Self, DecompileError> {
         let started = Instant::now();
         let image = &analysis.image;
-        let mut names = names.clone();
-        if let Some(go) = go {
-            for helper in ["runtime.duffzero", "runtime.duffcopy"] {
-                if let Some(body) = golang_flow::duff_helper(image, go, helper) {
-                    for target in analysis
-                        .instructions
-                        .values()
-                        .filter(|i| i.flow == Flow::Call)
-                        .filter_map(|i| i.direct_target)
-                        .filter(|t| body.entry < *t && *t < body.end)
-                    {
-                        names.entry(target).or_insert_with(|| {
-                            format!(
-                                "go_{}_{target:x}",
-                                if helper == "runtime.duffcopy" {
-                                    "duffcopy"
-                                } else {
-                                    "duffzero"
-                                }
-                            )
-                        });
-                    }
-                }
-            }
-        }
-        if let Some(debug) = &analysis.dwarf {
-            for (address, function) in &debug.functions {
-                names
-                    .entry(*address)
-                    .or_insert_with(|| function.name.clone());
-            }
-        }
-        let mut exceptions = crate::msvc_eh::ExceptionInfo::read(image);
-        exceptions.link_functions(analysis);
-        let exception_names = exceptions.names();
-        let funclet_labels: BTreeMap<_, _> = exceptions
-            .contained_funclets(analysis)
-            .into_iter()
-            .map(|(label, owner)| {
-                let name = exception_names
-                    .get(&label)
-                    .cloned()
-                    .unwrap_or_else(|| format!("eh_resume_{owner:x}_{label:x}"));
-                (label, (owner, name))
-            })
-            .collect();
-        for (address, name) in exception_names {
-            // A caller can supply partial recovery. Do not register a missing
-            // function without its flow overrides; explicit selection handles it.
-            if analysis.functions.contains_key(&address) {
-                names.entry(address).or_insert(name);
-            }
-        }
-        let names = &names;
-        validate_image(image)?;
         let wide = convention.wide();
-        let mut profile = TargetProfile::of(image);
-        if image.format == ImageFormat::Sc {
-            profile.abi = if convention.is_windows() {
-                Abi::Windows
-            } else if convention.is_darwin() {
-                Abi::Darwin
-            } else {
-                Abi::SystemV
-            };
-        }
-        if !convention.fits(profile) {
-            return Err(DecompileError::Request(format!(
-                "{convention:?} does not match the {:?} {:?} image",
-                image.format, image.architecture
-            )));
-        }
+        let names = &facts.names;
+        let funclet_labels = &facts.funclet_labels;
+        let is_rust = facts.is_rust;
         let init = |e: binfera_ghidra::Error| DecompileError::Initialization(e.to_string());
         crate::bundled::register_windows_pack(image.architecture.pointer_width() == 8);
         let mut native = binfera_ghidra::Session::new(convention.language()).map_err(init)?;
@@ -1507,77 +1510,34 @@ impl DecompilerSession {
                 .map(|f| f.entry)
                 .collect();
         }
-        let mut executable_ranges = Vec::new();
-        // PE sections are mapped padded to FileAlignment (Vivisect parity), so in an image with
-        // small section alignment, such as a UEFI driver, one section's padding covers the start
-        // of the next. Each section is clipped at the next one's start for the engine.
-        let mut starts: Vec<u64> = image.sections.iter().map(|s| s.address).collect();
-        starts.sort_unstable();
-        for (index, section) in image.sections.iter().enumerate() {
-            let next = starts
-                .iter()
-                .find(|start| **start > section.address)
-                .copied()
-                .unwrap_or(u64::MAX);
-            let virtual_size = section.virtual_size.min(next - section.address);
-            if virtual_size == 0 {
-                continue;
-            }
-            let size = usize::try_from(virtual_size)
-                .map_err(|_| DecompileError::Input("section size overflow".into()))?;
-            let bytes = image.section_bytes(index).ok_or_else(|| {
+        for mapping in &facts.sections {
+            let section = image
+                .sections
+                .get(mapping.index)
+                .ok_or_else(|| DecompileError::Input("missing prepared section".into()))?;
+            let bytes = image.section_bytes(mapping.index).ok_or_else(|| {
                 DecompileError::Input(format!("unmapped section at {:#x}", section.address))
             })?;
-            let bytes = &bytes[..bytes.len().min(size)];
-            // An ELF segment's memory size can exceed its file bytes (`.bss`), and a PE section
-            // can run past the end of a truncated file (carved or dumped modules); the loader maps
-            // only the file bytes, and the rest reads as zeros, as IDA maps it. Cap the padding so
-            // a huge `.bss` cannot exhaust the engine's image limit.
+            let bytes = &bytes[..bytes.len().min(mapping.length)];
             let padded;
-            let bytes = if bytes.len() == size {
+            let bytes = if bytes.len() == mapping.length {
                 bytes
             } else {
-                const MAX_ZERO_FILL: usize = 16 << 20;
                 padded = {
                     let mut filled = bytes.to_vec();
-                    filled.resize(size.min(bytes.len() + MAX_ZERO_FILL), 0);
+                    filled.resize(mapping.length, 0);
                     filled
                 };
                 &padded[..]
             };
-            let end = section
-                .address
-                .checked_add(bytes.len() as u64)
-                .ok_or_else(|| DecompileError::Input("section address overflow".into()))?;
-            // Native import registration clears read-only only on each IAT
-            // slot, retaining constants and strings elsewhere in the section.
-            // Zero-filled space that the file does not carry (a packer's unpack target) holds no
-            // code to read. Ghidra reports bad instruction data there and ends the flow; mapping
-            // it as executable would decode the zeros as instructions until the limit.
-            let code = section.permissions.execute
-                && !(section.file_size == 0 && image.is_uninitialized(section.address));
-            // Map bytes once. Metadata boundaries must not consume native section slots.
             native
-                .add_section(section.address, bytes, code, !section.permissions.write)
+                .add_section(
+                    section.address,
+                    bytes,
+                    mapping.code,
+                    !section.permissions.write,
+                )
                 .map_err(init)?;
-            if code {
-                let mut start = section.address;
-                for range in &image.code_exclusions {
-                    if range.start >= end {
-                        break;
-                    }
-                    if range.end <= start {
-                        continue;
-                    }
-                    if start < range.start {
-                        executable_ranges.push((start, range.start));
-                    }
-                    start = range.end.min(end);
-                }
-                if start < end {
-                    executable_ranges.push((start, end));
-                }
-            }
         }
         let exclusions: Vec<_> = image
             .code_exclusions
@@ -1588,10 +1548,8 @@ impl DecompilerSession {
             })
             .collect();
         native.set_code_exclusions(&exclusions).map_err(init)?;
-        executable_ranges.sort_unstable();
-        let in_code = |address| in_executable_ranges(&executable_ranges, address);
+        let in_code = |address| in_executable_ranges(&facts.executable_ranges, address);
         let mut skipped_entries = 0usize;
-        let is_rust = go.is_none() && rust::detected(analysis, names);
         if go.is_some() || is_rust {
             native.set_counted_strings(true).map_err(init)?;
         }
@@ -1620,7 +1578,7 @@ impl DecompilerSession {
                 )
                 .map_err(init)?;
         }
-        for (label, (owner, name)) in &funclet_labels {
+        for (label, (owner, name)) in funclet_labels {
             if in_code(*owner) && in_code(*label) {
                 native.add_code_label(*owner, *label, name).map_err(init)?;
             }
@@ -1710,19 +1668,19 @@ impl DecompilerSession {
         // APIs loaded with `GetProcAddress` into a global: type each global like the import it holds.
         let mut resolved = BTreeMap::new();
         if convention.is_windows() {
-            for (slot, name) in resolved_imports::find(analysis, &import_thunks(analysis)) {
+            for (&slot, name) in &facts.resolved_imports {
                 if in_code(slot) || image.section_containing(slot).is_none() {
                     continue;
                 }
                 native
-                    .add_import(slot, &bounded_name(&name, slot), false)
+                    .add_import(slot, &bounded_name(name, slot), false)
                     .map_err(init)?;
-                native.apply_prototype(slot, &name).map_err(init)?;
-                resolved.insert(slot, name);
+                native.apply_prototype(slot, name).map_err(init)?;
+                resolved.insert(slot, name.clone());
             }
             // A global that only ever holds one of the program's own functions: a call through it
             // is a call to that function.
-            for (slot, target) in code_pointer_slots::find(analysis) {
+            for (&slot, &target) in &facts.code_pointer_slots {
                 if in_code(slot)
                     || resolved.contains_key(&slot)
                     || funclet_labels.contains_key(&target)
@@ -1745,14 +1703,14 @@ impl DecompilerSession {
             for address in image.import_locations.keys() {
                 purges.insert(*address, native.stack_purge(*address).map_err(init)?);
             }
-            for (address, import) in import_thunks(analysis) {
+            for (address, import) in &facts.thunks {
                 if let Some((slot, _)) = image
                     .import_locations
                     .iter()
-                    .find(|(_, name)| **name == import)
+                    .find(|(_, name)| *name == import)
                 {
                     if let Some(purge) = purges.get(slot).copied() {
-                        purges.insert(address, purge);
+                        purges.insert(*address, purge);
                     }
                 }
             }
@@ -1760,12 +1718,10 @@ impl DecompilerSession {
                 native.set_stack_purge(address, purge).map_err(init)?;
             }
         }
-        if convention == CallingConvention::WindowsX86 {
-            for address in conventions::fastcall(analysis, is_rust) {
-                native
-                    .set_function_model(address, "__fastcall")
-                    .map_err(init)?;
-            }
+        for &address in &facts.fastcall {
+            native
+                .set_function_model(address, "__fastcall")
+                .map_err(init)?;
         }
         for (address, name) in names.iter().chain(image.import_locations.iter()) {
             let raw = import_symbol(name)
@@ -1880,53 +1836,45 @@ impl DecompilerSession {
                 }
             }
         }
-        let mut local_labels: BTreeSet<_> = funclet_labels.keys().copied().collect();
-        for insn in analysis.instructions.values() {
-            if recovery::idioms::delphi_handler(image, insn) {
-                local_labels.insert(u64::from(insn.x86_instruction().immediate32()));
-            }
-            if let Some((site, target)) = recovery::idioms::delphi_finally(image, insn) {
-                native.add_branch(site, target, 1, 4).map_err(init)?;
-                local_labels.insert(target);
-            }
-            if insn.flow == Flow::IndirectBranch {
-                let preceding: Vec<_> = analysis
-                    .instructions
-                    .range(insn.address.saturating_sub(80)..insn.address)
-                    .map(|(_, op)| op)
-                    .collect();
-                if let Some(target) = recovery::idioms::gcc_variadic(image, insn, &preceding) {
-                    local_labels.insert(target + 32);
+        for &flow_override in &facts.flow_overrides {
+            match flow_override {
+                prepared::FlowOverride::Branch {
+                    site,
+                    target,
+                    length,
+                    pop,
+                } => {
+                    native.add_branch(site, target, length, pop).map_err(init)?;
+                }
+                prepared::FlowOverride::VariadicForwarder {
+                    entry,
+                    fixed,
+                    callee,
+                } => {
                     native
-                        .add_branch(insn.address, target, insn.bytes.len() as u32, 0)
+                        .set_variadic_forwarder(entry, fixed, callee)
                         .map_err(init)?;
-                    if let Some((entry, fixed, callee)) =
-                        recovery::idioms::gcc_variadic_forwarder(image, insn, &preceding)
-                    {
-                        if analysis.functions.contains_key(&entry) {
-                            native
-                                .set_variadic_forwarder(entry, fixed, callee)
-                                .map_err(init)?;
-                        }
-                    }
                 }
             }
         }
-        let call_arguments = win64_args::calls(analysis);
-        for (caller, site, target, count) in call_arguments.variadic {
+        for &(caller, site, target, count) in &facts.call_arguments.variadic {
             native
                 .set_callsite_arguments(caller, site, target, count)
                 .map_err(init)?;
         }
-        if !call_arguments.stack_arguments.is_empty() {
-            let (targets, counts): (Vec<u64>, Vec<u32>) =
-                call_arguments.stack_arguments.into_iter().unzip();
+        if !facts.call_arguments.stack_arguments.is_empty() {
+            let (targets, counts): (Vec<u64>, Vec<u32>) = facts
+                .call_arguments
+                .stack_arguments
+                .iter()
+                .map(|(&target, &count)| (target, count))
+                .unzip();
             native
                 .set_win64_stack_arguments(&targets, &counts)
                 .map_err(init)?;
         }
         let mut warnings = image.load_diagnostics.clone();
-        warnings.extend(exceptions.diagnostics.iter().cloned());
+        warnings.extend(facts.exceptions.diagnostics.iter().cloned());
         if skipped_entries > 0 {
             warnings.push(format!(
                 "{skipped_entries} recovered entries lie outside executable file-backed code and were not registered"
@@ -1936,26 +1884,20 @@ impl DecompilerSession {
         // Keep them on Analysis; Ghidra reports its own unresolved flow.
         warnings.sort();
         warnings.dedup();
-        local_labels.retain(|address| {
-            !analysis
-                .seeds
-                .get(address)
-                .is_some_and(|kinds| kinds.contains(&recovery::SeedKind::CallTarget))
-        });
         Ok(Self {
             native,
-            executable_ranges,
+            executable_ranges: facts.executable_ranges.clone(),
             names: names
                 .iter()
                 .map(|(address, name)| (*address, display_name(name)))
                 .collect(),
-            caller_return_uses: caller_return_uses(analysis),
-            recursive_cdecl: recursive_cdecl(analysis),
-            x86_low32_returns: x86_low32_returns(analysis),
-            x86_forwarded_imports: x86_forwarded_imports(analysis),
+            caller_return_uses: facts.caller_return_uses.clone(),
+            recursive_cdecl: facts.recursive_cdecl.clone(),
+            x86_low32_returns: facts.x86_low32_returns.clone(),
+            x86_forwarded_imports: facts.x86_forwarded_imports.clone(),
             explicit_signatures: BTreeSet::new(),
             has_debug_types: false,
-            exceptions,
+            exceptions: facts.exceptions.clone(),
             warnings,
             duff_helpers: BTreeMap::new(),
             go_strings: go.map(|go| {
@@ -1969,9 +1911,9 @@ impl DecompilerSession {
                 )
             }),
             cfstrings: BTreeMap::new(),
-            import_thunks: import_thunks(analysis).into_keys().collect(),
-            local_labels,
-            funclet_labels,
+            import_thunks: facts.thunks.keys().copied().collect(),
+            local_labels: facts.local_labels.clone(),
+            funclet_labels: facts.funclet_labels.clone(),
             resolved_imports: resolved,
             initialization_ms: started.elapsed().as_secs_f64() * 1000.0,
             limits: ResourceLimits::default(),
@@ -1980,7 +1922,7 @@ impl DecompilerSession {
         })
     }
 
-    fn apply_dwarf(&mut self, analysis: &Analysis) {
+    fn apply_dwarf(&mut self, analysis: &Analysis, go: Option<&GoBinary>) {
         let Some(debug) = &analysis.dwarf else {
             return;
         };
@@ -1993,16 +1935,17 @@ impl DecompilerSession {
             return;
         }
         let assembly: BTreeSet<u64> = if debug.functions.values().any(|f| f.go) {
-            golang::parse(&analysis.image)
-                .map(|go| {
-                    go.functions
-                        .functions
-                        .into_iter()
-                        .filter(|f| f.assembly)
-                        .map(|f| f.entry)
-                        .collect()
-                })
-                .unwrap_or_default()
+            let parsed = if go.is_none() {
+                golang::parse(&analysis.image)
+            } else {
+                None
+            };
+            go.or(parsed.as_ref())
+                .into_iter()
+                .flat_map(|go| &go.functions.functions)
+                .filter(|f| f.assembly)
+                .map(|f| f.entry)
+                .collect()
         } else {
             BTreeSet::new()
         };
@@ -2057,10 +2000,11 @@ impl DecompilerSession {
 
     /// Go's own conventions and the standard library signatures, for the functions of the function
     /// table that kept their Go names (an export can rename one).
-    fn apply_go(&mut self, analysis: &Analysis, go: &GoBinary) -> Result<(), DecompileError> {
+    fn apply_go(&mut self, analysis: &Analysis, facts: &GoFacts) -> Result<(), DecompileError> {
         if !self.convention.is_go() {
             return Ok(());
         }
+        let go = &facts.binary;
         let version = go.version();
         let wide = self.convention.wide();
         fn error(
@@ -2080,9 +2024,6 @@ impl DecompilerSession {
             .map(|f| f.entry)
             .chain(analysis.noreturn.iter().copied())
             .collect();
-        // The batched barriers came with Go 1.21; their shape is the evidence, since a release
-        // guessed from the table layout alone reads 1.20.
-        let barriers = golang_flow::arm64_write_barriers(&analysis.image, go);
         for function in &go.functions.functions {
             let (address, name) = (function.entry, function.name.as_str());
             if !self.in_code(address) || self.names.get(&address).map(String::as_str) != Some(name)
@@ -2097,7 +2038,7 @@ impl DecompilerSession {
                 Some("spillargs".to_owned())
             } else {
                 golang_names::special(name, version, wide)
-                    .or_else(|| barriers.get(&address).cloned())
+                    .or_else(|| facts.write_barriers.get(&address).cloned())
             };
             if let Some(kind) = special.filter(|kind| {
                 !arm64
@@ -2139,59 +2080,28 @@ impl DecompilerSession {
                 }
             }
         }
-        for (site, target, length) in golang_flow::stack_checks(&analysis.image, go) {
+        for &(site, target, length) in &facts.stack_checks {
             self.native
                 .add_branch(site, target, length, 0)
                 .map_err(error(site, "stack check"))?;
         }
-        // `FixupDuffAlternateEntryPointsBackgroundCommand`: code calls into the middle of
-        // `duffzero` and `duffcopy` to clear or copy fewer bytes; each target is an entry point
-        // with the helper's convention.
-        for helper in ["runtime.duffzero", "runtime.duffcopy"] {
-            let Some(kind) = golang_names::special(helper, version, wide) else {
-                continue;
-            };
-            let Some(body) = golang_flow::duff_helper(&analysis.image, go, helper) else {
-                continue;
-            };
-            let targets: BTreeSet<u64> = analysis
-                .functions
-                .values()
-                .flat_map(|function| &function.blocks)
-                .flat_map(|block| &block.insns)
-                .filter(|insn| insn.flow == Flow::Call)
-                .filter_map(|insn| insn.direct_target)
-                .filter(|target| {
-                    body.entry <= *target && *target < body.end && self.in_code(*target)
-                })
-                .collect();
-            for target in targets {
-                let details = golang_flow::duff(
-                    &analysis.image,
-                    target,
-                    body.end,
-                    helper == "runtime.duffcopy",
-                );
-                let alias = format!(
-                    "go_{}_{target:x}",
-                    if helper == "runtime.duffcopy" {
-                        "duffcopy"
-                    } else {
-                        "duffzero"
-                    }
-                );
-                let alias = self.names.get(&target).cloned().unwrap_or(alias);
-                if let Some(details) = details {
-                    self.duff_helpers.insert(alias.clone(), details);
-                }
-                self.native
-                    .add_function(target, &alias, false)
-                    .map_err(error(target, &alias))?;
-                self.native
-                    .set_go_special(target, &kind)
-                    .map_err(error(target, &alias))?;
-                self.names.entry(target).or_insert(alias);
+        for entry in &facts.duff_entries {
+            let target = entry.address;
+            let alias = self
+                .names
+                .get(&target)
+                .cloned()
+                .unwrap_or_else(|| entry.alias.clone());
+            if let Some(details) = &entry.details {
+                self.duff_helpers.insert(alias.clone(), details.clone());
             }
+            self.native
+                .add_function(target, &alias, false)
+                .map_err(error(target, &alias))?;
+            self.native
+                .set_go_special(target, &entry.kind)
+                .map_err(error(target, &alias))?;
+            self.names.entry(target).or_insert(alias);
         }
         Ok(())
     }

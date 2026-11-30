@@ -17,6 +17,10 @@ use crate::extract::image::{Architecture, LoadedImage};
 
 /// A function as the Go linker recorded it.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    all(feature = "decompiler", not(target_arch = "wasm32")),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct GoFunction {
     pub entry: u64,
     /// The next function's entry, or the table's end address for the last one.
@@ -30,6 +34,10 @@ pub struct GoFunction {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    all(feature = "decompiler", not(target_arch = "wasm32")),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub enum Layout {
     Go12,
     Go116,
@@ -71,6 +79,10 @@ impl Layout {
 }
 
 #[derive(Clone, Debug)]
+#[cfg_attr(
+    all(feature = "decompiler", not(target_arch = "wasm32")),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct FunctionTable {
     /// Where the header starts.
     pub address: u64,

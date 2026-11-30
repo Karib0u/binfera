@@ -13,6 +13,10 @@ pub use pclntab::{FunctionTable, GoFunction};
 
 /// A Go toolchain release, `go1.21.3` read as 1.21.3.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(
+    all(feature = "decompiler", not(target_arch = "wasm32")),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct GoVersion {
     pub major: u32,
     pub minor: u32,
@@ -65,6 +69,10 @@ impl std::fmt::Display for GoVersion {
 
 /// What a Go binary says about itself.
 #[derive(Clone, Debug)]
+#[cfg_attr(
+    all(feature = "decompiler", not(target_arch = "wasm32")),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct GoBinary {
     /// From the build information; `None` for a development toolchain or when the block is
     /// missing or damaged.

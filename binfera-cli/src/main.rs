@@ -1205,9 +1205,7 @@ fn run_decompile_all(_: &[u8], _: &Cli) -> Result<(), CliError> {
 /// Serialize the library's batch events as NDJSON for native and browser callers.
 #[cfg(feature = "decompiler")]
 fn run_decompile_all(bytes: &[u8], cli: &Cli) -> Result<(), CliError> {
-    use binfera::decompiler::{
-        decompile_all_cached, decompile_all_with_signature_jobs, DecompileError,
-    };
+    use binfera::decompiler::{decompile_all_with_signature_jobs, DecompileError};
     use std::io::Write;
     let options = decompiler_options(cli);
     let signature_jobs = if cfg!(target_arch = "wasm32") || !cli.decompile_retry.is_empty() {
@@ -1238,11 +1236,13 @@ fn run_decompile_all(bytes: &[u8], cli: &Cli) -> Result<(), CliError> {
             .and_then(|()| out.flush())
             .map_err(|e| DecompileError::Output(e.to_string()))
     };
-    match &cli.decompile_cache {
-        Some(path) => decompile_all_cached(bytes, &options, path, emit),
-        None => decompile_all_with_signature_jobs(bytes, &options, signature_jobs, emit),
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(path) = &cli.decompile_cache {
+        return binfera::decompiler::decompile_all_cached(bytes, &options, path, emit)
+            .map_err(decompile_error);
     }
-    .map_err(decompile_error)
+    decompile_all_with_signature_jobs(bytes, &options, signature_jobs, emit)
+        .map_err(decompile_error)
 }
 
 #[cfg(feature = "decompiler")]

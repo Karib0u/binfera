@@ -1,7 +1,7 @@
 //! Options shared by batch and individual decompilation callers.
 use super::*;
 use crate::api::Format;
-use crate::decompiler::ResourceLimits;
+use crate::decompiler::{PreparedSessionFacts, ResourceLimits};
 
 /// Whether resource-limited functions are retried after the ordinary queue settles.
 #[derive(Debug, Clone, Default)]
@@ -41,15 +41,25 @@ impl BatchOptions {
 
     /// Recover the input and create its native session, applying explicit raw-code options.
     pub fn open(&self, bytes: &[u8]) -> Result<(DecompilerSession, Analysis), DecompileError> {
-        self.open_recovered(bytes, None, Jobs::SERIAL)
+        self.open_with_signature_jobs(bytes, Jobs::SERIAL)
     }
 
-    pub(super) fn open_recovered(
+    pub(super) fn open_with_signature_jobs(
         &self,
         bytes: &[u8],
-        recovered: Option<Analysis>,
         signature_jobs: Jobs,
     ) -> Result<(DecompilerSession, Analysis), DecompileError> {
+        let started = std::time::Instant::now();
+        let (facts, analysis) = self.prepare(bytes, signature_jobs)?;
+        let session = facts.open_timed(&analysis, started)?;
+        Ok((session, analysis))
+    }
+
+    pub(super) fn prepare(
+        &self,
+        bytes: &[u8],
+        signature_jobs: Jobs,
+    ) -> Result<(PreparedSessionFacts, Analysis), DecompileError> {
         use crate::decompiler::{CallingConvention as C, DecompilerSession};
         let convention = match (self.format, self.os.as_deref().unwrap_or("auto")) {
             (Format::Sc32, "auto" | "windows") => Some(C::WindowsX86),
@@ -77,20 +87,9 @@ impl BatchOptions {
                     "raw-code format conflicts with --arch".into(),
                 ));
             }
-            if let Some(analysis) = recovered {
-                let session =
-                    DecompilerSession::from_analysis(&analysis, &Default::default(), convention)?;
-                Ok((session, analysis))
-            } else {
-                DecompilerSession::from_shellcode_with_analysis(bytes, convention)
-            }
+            DecompilerSession::prepare_shellcode(bytes, convention)
         } else {
-            match recovered {
-                Some(analysis) => {
-                    DecompilerSession::from_recovered(bytes, self.arch.as_deref(), analysis)
-                }
-                None => DecompilerSession::open_bytes(bytes, self.arch.as_deref(), signature_jobs),
-            }
+            DecompilerSession::prepare_bytes(bytes, self.arch.as_deref(), signature_jobs)
         }
     }
 }

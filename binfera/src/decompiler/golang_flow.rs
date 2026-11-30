@@ -356,6 +356,10 @@ pub(super) fn arm64_write_barriers(image: &LoadedImage, go: &GoBinary) -> BTreeM
 }
 
 #[derive(Clone, Debug)]
+#[cfg_attr(
+    all(feature = "decompiler", not(target_arch = "wasm32")),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(super) struct Duff {
     pub copy: bool,
     pub wide: bool,

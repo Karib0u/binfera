@@ -10,9 +10,11 @@ use crate::parallel::Jobs;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+#[cfg(not(target_arch = "wasm32"))]
 mod cache;
 mod evidence;
 mod graph;
+#[cfg(not(target_arch = "wasm32"))]
 #[doc(hidden)]
 pub use cache::{
     prepare as prepare_decompile_all,
@@ -127,6 +129,7 @@ pub fn decompile_all_with_signature_jobs(
     decompile_all_impl(bytes, options, None, signature_jobs, emit)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Use the invocation-local recovery snapshot created by `prepare_decompile_all`.
 #[doc(hidden)]
 pub fn decompile_all_cached(
@@ -160,14 +163,18 @@ fn decompile_all_impl(
         }
     }
     // The listed analysis can be the compatibility one, which keeps few of the native seeds.
-    let mut native_seeds = None;
-    let (mut session, analysis, rejected) = if let Some(path) = cached {
-        cache::open(bytes, options, path)?
-    } else {
-        let (mut session, native) = options.open_recovered(bytes, None, signature_jobs)?;
-        native_seeds = options.evidence.then(|| native.seeds.clone());
-        let (analysis, rejected) = selection::select_analysis(bytes, native, &mut session);
-        (session, analysis, rejected)
+    let (mut session, analysis, rejected, native_seeds) = match cached {
+        #[cfg(not(target_arch = "wasm32"))]
+        Some(path) => {
+            let (session, analysis, rejected) = cache::open(bytes, options, path)?;
+            (session, analysis, rejected, None)
+        }
+        _ => {
+            let (mut session, native) = options.open_with_signature_jobs(bytes, signature_jobs)?;
+            let native_seeds = options.evidence.then(|| native.seeds.clone());
+            let (analysis, rejected) = selection::select_analysis(bytes, native, &mut session);
+            (session, analysis, rejected, native_seeds)
+        }
     };
     session.set_limits(options.limits)?;
     let functions = selection::listed_functions(&analysis, &rejected, &session);
@@ -188,7 +195,7 @@ fn decompile_all_impl(
             Box::new(StartEvidence::collect(
                 bytes,
                 &analysis,
-                native_seeds.take(),
+                native_seeds,
                 |address| session.function_name(address),
             ))
         }),
@@ -252,8 +259,9 @@ fn decompile_all_impl(
             let began = std::time::Instant::now();
             drop(session);
             session = match cached {
+                #[cfg(not(target_arch = "wasm32"))]
                 Some(path) => cache::open(bytes, options, path)?.0,
-                None => options.open(bytes)?.0,
+                _ => options.open(bytes)?.0,
             };
             rebuild_time += began.elapsed();
             session.set_limits(if resource_retry {

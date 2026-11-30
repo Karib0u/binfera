@@ -152,6 +152,10 @@ fn recovery_snapshot_preserves_native_outputs_and_diagnostics() -> anyhow::Resul
     for bytes in [
         FIXTURE,
         ARM64_PE,
+        include_bytes!("fixtures/cpp/rtti32.dll").as_slice(),
+        include_bytes!("fixtures/cpp/rtti64.dll").as_slice(),
+        include_bytes!("fixtures/pe32_delphi/delphi.exe").as_slice(),
+        include_bytes!("fixtures/macho_metadata/objc-arm64").as_slice(),
         include_bytes!("fixtures/aarch64_decompiler/pie.elf").as_slice(),
         include_bytes!("fixtures/risc/thumb.elf").as_slice(),
         include_bytes!("fixtures/risc/mips.elf").as_slice(),
@@ -180,6 +184,17 @@ fn recovery_snapshot_preserves_native_outputs_and_diagnostics() -> anyhow::Resul
         .err()
         .ok_or_else(|| anyhow::anyhow!("accepted mismatched snapshot"))?;
         assert!(error.to_string().contains("hash mismatch"));
+
+        let mut snapshot = std::fs::read(&cache)?;
+        assert_eq!(&snapshot[..8], b"BNVR0002");
+        snapshot[7] = b'1';
+        std::fs::write(&cache, snapshot)?;
+        let error = decompile_all_cached(bytes, &options, &cache, |_| {
+            panic!("old snapshot version emitted output")
+        })
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("accepted old snapshot version"))?;
+        assert!(error.to_string().contains("version or input hash mismatch"));
     }
     Ok(())
 }
