@@ -2515,8 +2515,8 @@ fn swift_self_and_cpp_parameter_types() -> Result<(), Box<dyn std::error::Error>
     Ok(())
 }
 #[test]
-fn temporary_prototype_hints_invalidate_callee_inference() -> Result<(), Box<dyn std::error::Error>>
-{
+fn unrelated_temporary_prototype_hints_preserve_callee_inference(
+) -> Result<(), Box<dyn std::error::Error>> {
     for language in [Language::X86Windows32, Language::X86Windows64] {
         let mut session = Session::new(language)?;
         let caller: &[u8] = if language == Language::X86Windows32 {
@@ -2549,13 +2549,8 @@ fn temporary_prototype_hints_invalidate_callee_inference() -> Result<(), Box<dyn
         let warm = session.decompile(0x1000, 5000, 1000, 1_000_000)?;
         let cdecl = language == Language::X86Windows32;
         assert_eq!(warm.text, baseline.text);
-        if cdecl {
-            // Only context-independent Windows x64 scalar leaves survive a request.
-            assert!(warm.inference_cache_misses > 0);
-        } else {
-            assert!(warm.inference_cache_hits > 0);
-            assert_eq!(warm.inference_cache_misses, 0);
-        }
+        assert!(warm.inference_cache_hits > 0);
+        assert_eq!(warm.inference_cache_misses, 0);
         let hinted = session.decompile_with_hints(0x3000, 5000, 1000, 1_000_000, 4, cdecl)?;
         assert!(hinted
             .warnings
@@ -2564,20 +2559,16 @@ fn temporary_prototype_hints_invalidate_callee_inference() -> Result<(), Box<dyn
         let after = session.decompile(0x1000, 5000, 1000, 1_000_000)?;
         assert_eq!(after.text, baseline.text);
         assert_eq!(after.warnings, baseline.warnings);
-        if cdecl {
-            assert!(after.inference_cache_misses > 0);
-        } else {
-            // A Windows x64 scalar leaf cannot observe another function's temporary hint.
-            assert!(after.inference_cache_hits > 0);
-            assert_eq!(after.inference_cache_misses, 0);
-        }
+        assert!(after.inference_cache_hits > 0);
+        assert_eq!(after.inference_cache_misses, 0);
         if cdecl {
             assert!(session
                 .decompile_with_hints(0x3000, 5000, 1000, 1, 0, true)
                 .is_err());
             let after_failure = session.decompile(0x1000, 5000, 1000, 1_000_000)?;
             assert_eq!(after_failure.text, baseline.text);
-            assert!(after_failure.inference_cache_misses > 0);
+            assert!(after_failure.inference_cache_hits > 0);
+            assert_eq!(after_failure.inference_cache_misses, 0);
         }
     }
     Ok(())
