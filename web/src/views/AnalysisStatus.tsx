@@ -1,7 +1,7 @@
 import { NATIVE } from "../engine/assets";
 import { downloadProgress } from "../analysisProgress";
 import type { Analysis } from "../types";
-import { packingLabel } from "../packing";
+import { packingSentence } from "../packing";
 
 /** Downloading happens first; capabilities and decompilation then run side by side, each with its own progress. */
 export function ProgressCard({ a }: { a: Analysis }) {
@@ -54,15 +54,9 @@ export function PackedNotice({ a }: { a: Analysis }) {
       <ul>{a.fileWarnings.map((warning, i) => <li key={i}>{warning}</li>)}</ul>
     </details>
   ) : null;
-  const action = a.packed.kind === "bundler_installer"
-    ? "Inspect the wrapper and its bundled files separately."
-    : a.packed.kind === "stager_embedded"
-      ? "Inspect the indicated data region alongside the loader."
-      : "Recovered code may primarily describe the unpacking stub.";
   return (
     <details className="warn packed">
-      <summary>{packingLabel(a.packed)}</summary>
-      <p>{action}</p>
+      <summary>{packingSentence(a.packed)}</summary>
       <ul>{a.packed.evidence.map((e, i) => <li key={i}>{e}</li>)}</ul>
       {!!a.fileWarnings?.length && <ul>{a.fileWarnings.map((warning, i) => <li key={i}>{warning}</li>)}</ul>}
     </details>

@@ -129,7 +129,10 @@ export function FirstLook({ a, image, indicators, caps, onPick, onFile, onImport
       value: packingLabel(a.packed),
       go: onFile,
     });
-    else out.push({ label: "Packing", value: `No packing indicators · file entropy ${whole.toFixed(1)}` });
+    // No packer, but a file this dense still deserves a pointer to what Findings says about it.
+    else out.push({ label: "Packing", tone: whole >= HIGH_ENTROPY ? undefined : "ok", value: whole >= HIGH_ENTROPY
+      ? `No signs · file entropy ${whole.toFixed(1)} (high; see Findings)`
+      : `No signs · file entropy ${whole.toFixed(1)}` });
     // APIs looked up by hash at run time: an import table the file chose to hide.
     const hashed = a.resolved_api_hashes ?? [];
     if (hashed.length) {
