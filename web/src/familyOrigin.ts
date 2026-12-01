@@ -1,6 +1,18 @@
-import type { FamilyMatch, FamilyMatchKind, FamilyReport, StringMatch, StringOriginKind } from "./types";
+import type { AbstentionReason, EvidenceBasis, FamilyMatch, FamilyMatchKind, FamilyReport, StringMatch, StringOriginKind } from "./types";
 
 export type FunctionOriginKind = "malware" | "shared" | "trusted" | "unique";
+
+export const EVIDENCE_BASIS_LABEL: Record<EvidenceBasis, string> = {
+  code_and_strings: "Code + strings",
+  code_only: "Code only",
+  strings_only: "Strings only",
+};
+
+export const ABSTENTION_LABEL: Record<AbstentionReason, string> = {
+  no_candidates: "No family evidence matched",
+  below_threshold: "Evidence below confidence threshold",
+  ambiguous_tie: "Family candidates tied",
+};
 
 /**
  * The words the UI uses for each class, everywhere: lists, filters, badges, the file map. The engine
@@ -58,9 +70,7 @@ export function formatMatchKind(kind: FamilyMatchKind): string {
 export type MatchStrength = "strong" | "likely" | "weak";
 
 /**
- * Turns a family match into a word an analyst can act on. The engine's `score` is an unbounded
- * weighted sum, so the verdict rests on what it is made of instead: how many functions occur only
- * in this family, how much of the file's distinctive code they cover, and whether any match is exact.
+ * Summarizes the strength of the code attribution from exclusivity, coverage and exact matches.
  */
 export function matchStrength(fam: Pick<FamilyMatch, "exclusive_functions" | "coverage" | "exact_content_hits" | "exact_shape_hits">): MatchStrength {
   const exact = fam.exact_content_hits + fam.exact_shape_hits > 0;

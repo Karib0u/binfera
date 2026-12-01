@@ -1,11 +1,12 @@
 //! Matches a [`SampleSketch`] or [`Fingerprint`] against one or more loaded [`FamilyPack`]s
 //! and produces an Intezer-style 4-way code breakdown (Trusted / Malware Family / Shared / Unique),
-//! plus optional String Reuse evidence that never changes the code verdict.
+//! plus optional String Reuse evidence and a calibrated family verdict.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
+use super::fusion::{self, FamilyVerdict};
 use super::strings::{OriginString, StringEncoding};
 use super::{sketch_from_fingerprint, FamilyPack, SampleSketch, LSH_BANDS};
 use crate::diff::Fingerprint;
@@ -18,7 +19,7 @@ pub const MAX_STRING_ENTRIES: usize = 1_000;
 /// Most characters of a string value kept in a [`StringMatch`].
 pub const MAX_STRING_ENTRY_CHARS: usize = 200;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MatchConfig {
     /// Minimum instruction count for a query function to participate in matching.
     pub min_instructions: u32,
@@ -135,6 +136,9 @@ pub struct MatchReport {
     /// data. It never changes [`families`](Self::families) or the code breakdown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strings: Option<StringOriginReport>,
+    /// Calibrated decision when the pack set and query supply the model's evidence channels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<FamilyVerdict>,
 }
 
 /// Symbol name a pack records for a Trusted function.
@@ -389,6 +393,19 @@ pub(crate) fn match_layers(
     strings: Option<&[OriginString]>,
     config: &MatchConfig,
 ) -> MatchReport {
+    let mut report = match_code(layers, sketch, config);
+    report.strings = strings
+        .filter(|_| layers.iter().any(|l| l.pack.has_string_data()))
+        .map(|strings| match_strings(layers, strings, &report.families));
+    report.verdict = fusion::evaluate(layers, sketch, config, &report);
+    report
+}
+
+pub(super) fn match_code(
+    layers: &[LayerRef<'_>],
+    sketch: &SampleSketch,
+    config: &MatchConfig,
+) -> MatchReport {
     let total_functions = sketch.functions.len();
     let mut eligible_functions = 0_usize;
     let mut trusted_functions = 0_usize;
@@ -562,11 +579,6 @@ pub(crate) fn match_layers(
         unique_pct: round_pct(unique_functions, eligible_functions),
     };
 
-    // String Reuse runs after, and independently of, the code verdict above.
-    let strings = strings
-        .filter(|_| layers.iter().any(|l| l.pack.has_string_data()))
-        .map(|strings| match_strings(layers, strings, &families));
-
     MatchReport {
         total_functions,
         eligible_functions,
@@ -580,7 +592,8 @@ pub(crate) fn match_layers(
         unique_addresses,
         families,
         trusted_symbols,
-        strings,
+        strings: None,
+        verdict: None,
     }
 }
 

@@ -1,7 +1,9 @@
 import { useRef, useState } from "react";
 import { getFamilyPackName } from "../engine/assets";
 import {
+  ABSTENTION_LABEL,
   describeMatchKinds,
+  EVIDENCE_BASIS_LABEL,
   matchStrength,
   STRENGTH_LABEL,
   type FunctionOrigin,
@@ -9,7 +11,7 @@ import {
 } from "../familyOrigin";
 import Sheet from "../Sheet";
 import { Modal } from "../dialog";
-import type { Analysis, FamilyPackInfo } from "../types";
+import type { Analysis, FamilyPackInfo, StringOriginKind } from "../types";
 
 const num = (n: number) => n.toLocaleString("en-US");
 const plural = (n: number, one: string, many = one + "s") => `${num(n)} ${n === 1 ? one : many}`;
@@ -24,17 +26,59 @@ export function activePacks(a: Analysis): FamilyPackInfo[] {
 export const canManagePacks = (a: Analysis) => !!(a.pickFamilyPack || a.runFamilyPack || a.addFamilyOverlay);
 
 /**
- * Shown in the file header only when a malware family matched: the one Code origin result that
- * deserves the top of the page. One tappable row, like the header's other summaries; it opens the
- * family's functions. Everything else about code origin is a row in First look.
+ * Shows the calibrated decision in the file header and opens its available evidence.
+ * Older packs still show their top code match.
  */
-export function OriginBanner({ a, onFilterOrigin }: {
+export function OriginBanner({ a, onFilterOrigin, onStrings }: {
   a: Analysis;
   onFilterOrigin: (kind: FunctionOriginKind) => void;
+  onStrings?: (kind: StringOriginKind | null, query?: string) => void;
 }) {
   const report = a.family;
-  const top = report?.families[0];
-  if (a.shellcode || !report || !top || report.eligible_functions === 0) return null;
+  if (a.shellcode || !report) return null;
+  const verdict = report.verdict;
+  if (verdict?.status === "abstained") {
+    return (
+      <div className="origin-banner ob-fused">
+        <i className="ob-dot" aria-hidden />
+        <span className="ob-text">
+          <span className="ob-title">Family attribution abstained</span>
+          <span className="ob-sub">{ABSTENTION_LABEL[verdict.reason]}</span>
+        </span>
+      </div>
+    );
+  }
+  if (verdict?.status === "matched") {
+    const basis = EVIDENCE_BASIS_LABEL[verdict.evidence_basis];
+    const confidence = `${(verdict.confidence * 100).toFixed(1)}% confidence`;
+    const why = verdict.reasons.join(" · ");
+    const code = report.families.some((f) => f.family === verdict.family);
+    const strings = report.strings?.families.find((f) => f.family === verdict.family);
+    const action = code
+      ? { label: "Show family code", open: () => onFilterOrigin("malware") }
+      : strings && onStrings
+        ? { label: "Show matching strings", open: () => onStrings(strings.exclusive_strings > 0 ? "malware" : "shared", verdict.family) }
+        : undefined;
+    const content = (
+      <>
+        <i className="ob-dot" aria-hidden />
+        <span className="ob-text">
+          <span className="ob-title"><code>{verdict.family}</code><em>{basis}</em></span>
+          <span className="ob-sub">{confidence}{why && ` · ${why}`}</span>
+        </span>
+      </>
+    );
+    if (!action) return <div className="origin-banner ob-fused">{content}</div>;
+    return (
+      <button type="button" className="origin-banner ob-fused" onClick={action.open}
+        aria-label={`${verdict.family}. ${basis}. ${confidence}. ${why}. ${action.label}`}>
+        {content}
+        <span className="ob-chev" aria-hidden><span className="ob-cta">{action.label}</span>›</span>
+      </button>
+    );
+  }
+  const top = report.families[0];
+  if (!top || report.eligible_functions === 0) return null;
   const strength = matchStrength(top);
   const kinds = describeMatchKinds(top);
   const strings = report.strings?.families.find((f) => f.family === top.family)?.exclusive_strings ?? 0;

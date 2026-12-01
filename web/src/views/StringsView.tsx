@@ -99,7 +99,7 @@ export function StringsView({ a, indicators, onlyIndicators, setOnlyIndicators, 
       <svg className="chip-caret" viewBox="0 0 12 12" aria-hidden><path d="M3 4.5 6 7.5 9 4.5" /></svg>
     </button>
   ) : (
-    <label className={"chip-select" + (originChoice !== "all" ? " on" : "")} title="String origin from the loaded packs: supporting evidence, never the code verdict">
+    <label className={"chip-select" + (originChoice !== "all" ? " on" : "")} title="String origin from the loaded packs">
       <span className="sr-only">String origin</span>
       <select value={originChoice} onChange={(e) => chooseOrigin(e.target.value)}>
         {originOptions.map(([k, name]) => <option key={k} value={k}>{name}</option>)}

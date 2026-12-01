@@ -2007,6 +2007,7 @@ button.fv-finding:hover { background: var(--hover); }
   .origin-banner:hover .ob-title code { text-decoration: none; }
   .ob-text { display: grid; gap: 1px; flex: 1; }
   .ob-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
+  .ob-fused .ob-sub { white-space: normal; }
   .ob-cta { display: none; }
   .ob-chev { font-size: 18px; line-height: 1; }
 }

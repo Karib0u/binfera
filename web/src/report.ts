@@ -1,4 +1,5 @@
-import type { CodeBreakdown } from "./types";
+import { ABSTENTION_LABEL, EVIDENCE_BASIS_LABEL } from "./familyOrigin";
+import type { CodeBreakdown, FamilyVerdict } from "./types";
 
 /** A readable summary of an analysis, as Markdown or a single self-contained HTML page, and CSV tables for spreadsheets. */
 
@@ -6,6 +7,7 @@ export interface ReportInput {
   fileName: string; size: number; sha256?: string; format?: string; os?: string; arch?: string;
   toolchains: string[]; packed?: string;
   codeOrigin?: {
+    verdict?: FamilyVerdict;
     breakdown: CodeBreakdown;
     families: { family: string; score: number; exclusive: number; coverage: number }[];
     trustedSources: { source: string; functions: number }[];
@@ -13,7 +15,7 @@ export interface ReportInput {
     packs?: string[];
     /** Pack-derived names for Trusted functions that nothing else names (BXFAM003). */
     trustedSymbols?: { address: string; name: string; source?: string }[];
-    /** String Reuse summary (BXFAM003); supporting evidence only. */
+    /** String Reuse attribution (BXFAM003). */
     strings?: {
       total: number; trusted: number; malware: number; shared: number; unique: number;
       families: { family: string; exclusive: number; corroboratesCode: boolean }[];
@@ -55,10 +57,18 @@ function blocks(input: ReportInput): Block[] {
   ].filter(Boolean) as string[];
   out.push({ heading: "Identity", lines: identity.map((text) => ({ text })) });
   if (input.codeOrigin) {
-    const { breakdown: b, families, trustedSources } = input.codeOrigin;
+    const { breakdown: b, families, trustedSources, verdict } = input.codeOrigin;
     const lines: Block["lines"] = [
       { text: `Breakdown: ${b.malware_pct.toFixed(1)}% malware family, ${b.shared_pct.toFixed(1)}% shared malware, ${b.unique_pct.toFixed(1)}% unique, ${b.trusted_pct.toFixed(1)}% trusted` },
     ];
+    if (verdict?.status === "matched") {
+      lines.unshift({
+        text: `Family verdict: ${verdict.family} · ${EVIDENCE_BASIS_LABEL[verdict.evidence_basis]} · ${(verdict.confidence * 100).toFixed(1)}% confidence`,
+        sub: verdict.reasons,
+      });
+    } else if (verdict?.status === "abstained") {
+      lines.unshift({ text: `Family attribution abstained: ${ABSTENTION_LABEL[verdict.reason]}` });
+    }
     if (families.length) {
       lines.push({
         text: "Matched families",
@@ -83,15 +93,15 @@ function blocks(input: ReportInput): Block[] {
     }
     if (strings && strings.total > 0) {
       const p = (n: number) => `${((100 * n) / strings.total).toFixed(1)}%`;
-      lines.push({ text: `String reuse (supporting evidence, not part of the verdict): ${strings.total} strings, ${p(strings.malware)} malware family, ${p(strings.shared)} shared, ${p(strings.unique)} unique, ${p(strings.trusted)} trusted` });
+      lines.push({ text: `String reuse: ${strings.total} strings, ${p(strings.malware)} malware family, ${p(strings.shared)} shared, ${p(strings.unique)} unique, ${p(strings.trusted)} trusted` });
       if (strings.families.length) {
         lines.push({ text: "String reuse by family", sub: strings.families.map((f) => `${f.family}: ${f.exclusive} exclusive string${f.exclusive === 1 ? "" : "s"}${f.corroboratesCode ? ", corroborates the code match" : ""}`) });
       }
       if (strings.exclusive.length) {
         lines.push({ text: "Malware-exclusive strings", sub: strings.exclusive.slice(0, MAX_VALUES).map((e) => `${e.value} (${e.families.join(", ")})`) });
       }
-      if (strings.hint) {
-        lines.push({ text: `Low-confidence string-only hint: ${strings.hint.family} (${strings.hint.strings} exclusive strings). Code attribution abstained; this is not a match.` });
+      if (strings.hint && (verdict?.status !== "matched" || verdict.family !== strings.hint.family)) {
+        lines.push({ text: `String-only hint: ${strings.hint.family} (${strings.hint.strings} exclusive strings). Code attribution abstained.` });
       }
     }
     out.push({ heading: "Code origin", lines });

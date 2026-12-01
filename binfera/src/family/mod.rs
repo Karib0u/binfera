@@ -5,9 +5,10 @@
 //! milliseconds in both native Rust and WebAssembly.
 //!
 //! `BXFAM003` packs may add Trusted function symbols and String Reuse data. String Reuse is
-//! reported separately in [`MatchReport::strings`] and never changes code attribution.
+//! reported in [`MatchReport::strings`] and can also inform [`MatchReport::verdict`].
 //! [`FamilyPackSet`] layers several packs, with Trusted taking precedence across all of them.
 
+mod fusion;
 mod matcher;
 mod pack;
 mod set;
@@ -28,6 +29,7 @@ use crate::extract::recovery::{
 };
 use crate::parallel::AnalysisOptions;
 
+pub use fusion::{AbstentionReason, EvidenceBasis, FamilyVerdict};
 pub use matcher::{
     CodeBreakdown, FamilyMatch, MatchConfig, MatchKind, MatchReport, MatchedFunction,
     StringBreakdown, StringFamilyHit, StringMatch, StringOnlyHint, StringOriginKind,
