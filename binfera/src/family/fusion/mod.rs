@@ -77,14 +77,15 @@ struct Model {
 }
 
 impl Model {
-    fn frozen() -> &'static Self {
-        static MODEL: OnceLock<Model> = OnceLock::new();
-        MODEL.get_or_init(|| {
-            let model: Self = serde_json::from_str(include_str!("logistic.json"))
-                .expect("valid embedded fusion-v1 logistic model");
-            assert_eq!(model.weights.len(), FEATURE_COUNT);
-            model
-        })
+    fn frozen() -> Option<&'static Self> {
+        static MODEL: OnceLock<Option<Model>> = OnceLock::new();
+        MODEL
+            .get_or_init(|| {
+                serde_json::from_str::<Self>(include_str!("logistic.json"))
+                    .ok()
+                    .filter(|model| model.weights.len() == FEATURE_COUNT)
+            })
+            .as_ref()
     }
 
     fn contributions(&self, x: &Features) -> Features {
@@ -223,6 +224,7 @@ pub(super) fn evaluate(
     if !supports_fusion(layers) {
         return None;
     }
+    let model = Model::frozen()?;
 
     // Keep the calibrated policy on its original matching defaults, even when a caller changes
     // its code attribution filters. String counts and ranks do not depend on those filters.
@@ -277,7 +279,6 @@ pub(super) fn evaluate(
     let string_best = s0.map_or(0, |f| f.exclusive_strings);
     let string_second = s1.map_or(0, |f| f.exclusive_strings);
     let raw_top = raw.families.first().map(|f| f.family.as_str());
-    let model = Model::frozen();
 
     let candidates: Vec<_> = chosen
         .into_iter()
@@ -430,35 +431,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn frozen_logistic_matches_all_reference_vectors() {
+    fn frozen_logistic_matches_all_reference_vectors() -> Result<(), Box<dyn std::error::Error>> {
         #[derive(Deserialize)]
         struct Golden {
             x: Vec<Vec<f64>>,
             logistic: Vec<f64>,
         }
 
-        let names: Vec<String> = serde_json::from_str(include_str!("features.json")).unwrap();
+        let names: Vec<String> = serde_json::from_str(include_str!("features.json"))?;
         let golden: Golden = serde_json::from_str(include_str!(
             "../../../tests/fixtures/fusion-v1/scoring-vectors.json"
-        ))
-        .unwrap();
-        let model = Model::frozen();
+        ))?;
+        let model = Model::frozen().ok_or("invalid embedded fusion-v1 logistic model")?;
         assert_eq!(names.len(), FEATURE_COUNT);
         assert_eq!(golden.x.len(), 48);
         assert_eq!(golden.x.len(), golden.logistic.len());
         let mut max_error = 0.0_f64;
         for (x, expected) in golden.x.into_iter().zip(golden.logistic) {
-            let x: Features = x.try_into().unwrap();
+            let x: Features = x.as_slice().try_into()?;
             let logit = model.logit(&model.contributions(&x));
             assert!(logit.is_finite());
             max_error = max_error.max((logit - expected).abs());
         }
         assert!(max_error < 1e-12, "maximum logit error: {max_error:.3e}");
         assert!((model.probability(model.threshold) - 0.5246208351114742).abs() < 1e-12);
+        Ok(())
     }
 
     #[test]
-    fn rejects_the_psexec64_code_false_positive() {
+    fn rejects_the_psexec64_code_false_positive() -> Result<(), Box<dyn std::error::Error>> {
         #[derive(Deserialize)]
         struct Row {
             code4: String,
@@ -472,26 +473,28 @@ mod tests {
 
         let row: Row = serde_json::from_str(include_str!(
             "../../../tests/fixtures/fusion-v1/psexec64.json"
-        ))
-        .unwrap();
-        let model = Model::frozen();
-        let candidates: Vec<_> = row
+        ))?;
+        let model = Model::frozen().ok_or("invalid embedded fusion-v1 logistic model")?;
+        let candidates = row
             .candidates
             .iter()
             .map(|golden| {
-                let x: Features = golden.x.as_slice().try_into().unwrap();
+                let x: Features = golden.x.as_slice().try_into()?;
                 let contributions = model.contributions(&x);
-                Candidate {
+                Ok(Candidate {
                     family: &golden.family,
                     evidence_basis: EvidenceBasis::CodeOnly,
                     x,
                     contributions,
                     logit: model.logit(&contributions),
-                }
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>, std::array::TryFromSliceError>>()?;
         assert_eq!(row.code4, "win.latrodectus");
-        let latrodectus = candidates.iter().find(|c| c.family == row.code4).unwrap();
+        let latrodectus = candidates
+            .iter()
+            .find(|c| c.family == row.code4)
+            .ok_or("missing four-band false positive candidate")?;
         assert!((latrodectus.logit - (-1.2677)).abs() < 0.0001);
         assert_eq!(
             decide(model, &candidates),
@@ -499,5 +502,6 @@ mod tests {
                 reason: AbstentionReason::BelowThreshold
             },
         );
+        Ok(())
     }
 }
