@@ -94,9 +94,13 @@ export interface FunctionGraph {
   edges: { from: number; to: number; kind: "true" | "false" | "jump" }[];
 }
 
+export type PackingKind = "packed_in_place" | "stager_embedded" | "bundler_installer";
+
 export interface Packing {
-  /** The packer, when its own marks name it. */
+  /** Older engine output implies in-place packing. */
+  kind?: PackingKind;
   packer: string | null;
+  location?: string;
   evidence: string[];
 }
 

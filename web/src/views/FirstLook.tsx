@@ -1,15 +1,15 @@
 import { useMemo } from "react";
-import { entropyOf, entropyWord, HIGH_ENTROPY } from "../engine/entropy";
+import { entropyOf, HIGH_ENTROPY } from "../engine/entropy";
 import type { Indicator } from "../indicators";
 import { formatSourceName, matchStrength, STRENGTH_LABEL, type FunctionOriginKind } from "../familyOrigin";
 import type { Analysis, StringOriginKind } from "../types";
+import { packingLabel } from "../packing";
 import { bytes as size } from "../workspace/labels";
 
 type Image = NonNullable<Analysis["image"]>;
 
 /** Toolchains that leave a recognizable string, section or header behind. Matches are hints from marks in the file, not proof. */
 const TOOLCHAINS: { name: string; strings?: RegExp; sections?: RegExp }[] = [
-  { name: "UPX", strings: /^UPX!|\$Info: This file is packed with the UPX/, sections: /^UPX[0-9!]$/ },
   { name: "Go", strings: /^go1\.\d+|Go build ID|runtime\.gopanic/, sections: /^\.go\.buildinfo$|^\.gopclntab$/ },
   { name: "Rust", strings: /rustc version|\.cargo\/registry|rust_panic|core::panicking/, sections: /^\.rustc$/ },
   { name: "GCC", strings: /GCC: \(/ },
@@ -34,14 +34,6 @@ export function guessToolchains(a: Analysis, image: Image): string[] {
     else if (t.strings && texts.some((s) => t.strings!.test(s))) found.add(t.name);
   }
   return [...found];
-}
-
-/** Share of mapped file bytes in executable sections and the average entropy of those. */
-function codeEntropy(image: Image) {
-  const exec = image.sections.filter((s) => s.perms.includes("x") && s.size > 0);
-  const big = exec.filter((s) => s.entropy >= HIGH_ENTROPY);
-  const sum = exec.reduce((n, s) => n + s.size, 0);
-  return { exec, packedSections: big, ratio: sum ? big.reduce((n, s) => n + s.size, 0) / sum : 0 };
 }
 
 /** What each kind of string says about the file, in words a reader needs no registry or networking background for. */
@@ -125,12 +117,13 @@ export function FirstLook({ a, image, indicators, caps, onPick, onFile, onIndica
     out.push({ label: "Built with", value: toolchains.length ? toolchains.join(", ") : "No toolchain marks found" });
     if (compiled) out.push({ label: "Debug path", value: <code title={compiled}>{compiled}</code> });
     const whole = entropyOf(image.bytes, 0, image.bytes.length, 1 << 18);
-    const code = codeEntropy(image);
-    if (a.packed) out.push({ label: "Packing", tone: "warn", value: a.packed.packer ? `Packed with ${a.packed.packer}` : "Looks packed", go: onFile });
-    else if (code.ratio > 0.5) out.push({ label: "Packing", tone: "warn", value: `${code.packedSections.map((s) => s.name).join(", ")} is ${entropyWord(Math.max(...code.packedSections.map((s) => s.entropy)))}: likely packed`, go: onFile });
-    else out.push({ label: "Packing", tone: whole >= HIGH_ENTROPY ? undefined : "ok", value: whole >= HIGH_ENTROPY
-      ? `No packed code sections · file entropy ${whole.toFixed(1)} (high; see Findings)`
-      : `No signs · file entropy ${whole.toFixed(1)}` });
+    if (a.packed) out.push({
+      label: "Packing",
+      tone: a.packed.kind === "bundler_installer" ? undefined : "warn",
+      value: packingLabel(a.packed),
+      go: onFile,
+    });
+    else out.push({ label: "Packing", value: `No packing indicators · file entropy ${whole.toFixed(1)}` });
     const wx = image.sections.filter((s) => s.perms.includes("w") && s.perms.includes("x"));
     if (wx.length) out.push({ label: "Memory", tone: "warn", value: `${wx.map((s) => s.name || "unnamed").join(", ")} writable and executable`, go: () => onPick(wx[0].va) });
     if (d?.signatures.length) out.push({ label: "Signature", tone: d.signatures.some((s) => s.digestMatches === false) ? "warn" : undefined, value: d.signatures.some((s) => s.digestMatches === false) ? "Digest does not match the file" : `${d.signatures[0].kind}${d.signatures[0].digestMatches ? ", digest matches" : ""}`, go: onFile });

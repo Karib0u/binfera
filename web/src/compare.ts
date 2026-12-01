@@ -1,3 +1,4 @@
+import type { Packing } from "./types";
 // Compares two binaries in the browser. Each side's facts come from its own worker, so no worker
 // holds both samples; a further short-lived worker compares the facts. The engine decides what
 // matches and what changed, and this file only moves its output around.
@@ -9,7 +10,7 @@ export type Method = "exact" | "shape" | "name" | "propagated" | "fuzzy" | "dupl
 export type Reason = "code" | "string" | "import" | "callee";
 export type Status = "same" | "changed" | "added" | "removed";
 
-export interface InfoSummary { name: string; size: number; sha256: string; format: string; arch: string; image_base: number; entry: number | null; functions: number; instructions: number; packed: boolean; source: string }
+export interface InfoSummary { name: string; size: number; sha256: string; format: string; arch: string; image_base: number; entry: number | null; functions: number; instructions: number; packed: boolean; packing?: Packing; source: string }
 export interface Signal { name: string; value: number; weight: number }
 export interface Evidence {
   same_instructions: boolean; same_cfg: boolean; blocks: [number, number]; edges: [number, number]; signals?: Signal[];

@@ -1,0 +1,54 @@
+[
+  {
+    "name": "UPX sample",
+    "path": "tests/testfiles/Practical Malware Analysis Lab 01-02.exe_",
+    "sha256": "c876a332d7dd8da331cb8eee7ab7bf32752834d4b2b54eaa362674a2a48f64a6",
+    "kind": "packed_in_place",
+    "packer": "UPX",
+    "scores": [
+      1824167,
+      7102728,
+      -3050775,
+      -5876098
+    ]
+  },
+  {
+    "name": "Unpacked sample",
+    "path": "tests/testfiles/Practical Malware Analysis Lab 01-01.exe_",
+    "sha256": "58898bd42c5bd3bf9b1389f0eee5b39cd59180e8370eb9ea838a0b327bd6fe47",
+    "kind": null,
+    "packer": null,
+    "scores": [
+      7780060,
+      1705287,
+      -6095763,
+      -3389597
+    ]
+  },
+  {
+    "name": "Go Mach-O",
+    "path": "binfera/tests/fixtures/macho_metadata/go-x86_64",
+    "sha256": "00f9965ec49c298ba76a10bee97e70903fb157650f90b8fbd22dcb7f14b7487d",
+    "kind": null,
+    "packer": null,
+    "scores": [
+      7894518,
+      -3471819,
+      -2041145,
+      -2381580
+    ]
+  },
+  {
+    "name": "Rust PE",
+    "path": "binfera/tests/fixtures/rust/strings-v0.exe",
+    "sha256": "b92618435c11b31bc9fc72cab0fd2258626c61e8219448478d5c985c2d6e937e",
+    "kind": null,
+    "packer": null,
+    "scores": [
+      10104826,
+      4069322,
+      -4785712,
+      -9388440
+    ]
+  }
+]

@@ -69,7 +69,16 @@ cargo build --release -p binfera-cli --features decompiler
     `--unit` wraps one or more functions in a C file a compiler accepts. See [Self-contained units](#self-contained-units).
 
 !!! tip "Packed files"
-    The first `--decompile-all` record flags packing: known packer sections (UPX, ASPack, MPRESS, Themida, VMProtect…), a UPX header, an executable section above 7.2 bits of entropy per byte, or an executable section with no bytes on disk. A packed file's decompiled code is mostly its unpacking stub.
+    Use `binfera sample.exe --packing` for a short diagnosis or add `--json` for the
+    structured result. The first `--decompile-all` record and `--image-info` include the same
+    `packed` field. In-place packing points to an unpacking stub. Embedded payload alerts
+    identify a data region to inspect alongside the loader. Installer and bundler alerts
+    identify the outer wrapper when its structure is recognized. A null result means the
+    classifier found no packing indicators.
+
+For the packing reference vectors, run the Rust packing tests and `npm run test:packing`
+in `web` after building the WASM engine. Set `BINFERA_PACKING_FIXTURES` to the lab
+root to include the original stager, installer and benign holdout fixtures.
 
 ## Reading the output
 

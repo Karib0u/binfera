@@ -290,7 +290,13 @@ pub(super) fn compare(
     let names_a: Vec<&str> = rules_a.keys().copied().collect();
     let names_b: Vec<&str> = rules_b.keys().copied().collect();
     delta.similarity = super::jaccard(&names_a, &names_b);
-    if a.header.packed.is_some() != b.header.packed.is_some() {
+    let packed = |fp: &Fingerprint| {
+        fp.header
+            .packed
+            .as_ref()
+            .is_some_and(crate::packing::Packing::is_packed_in_place)
+    };
+    if packed(a) != packed(b) {
         warnings.push(
             "only one file looks packed, so most of the capability delta is probably packing"
                 .to_string(),

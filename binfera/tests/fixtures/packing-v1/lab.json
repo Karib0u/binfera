@@ -1,0 +1,173 @@
+[
+  {
+    "name": "stripped UPX PE",
+    "path": "binfera-packs/experiments/packer-id-v1/data/fixtures/018d74ff917692124dee0a8a7e6302aecd219d79b049ad95f2f4eedea41b4a45.stripped",
+    "sha256": "9aada586ed189267a1da5ad88c61fbc4be88d0bde623f3d3314a6fabe07be817",
+    "kind": "packed_in_place",
+    "packer": null,
+    "scores": [
+      -591640,
+      8606907,
+      -7217100,
+      -798178
+    ]
+  },
+  {
+    "name": "stripped UPX ELF",
+    "path": "binfera-packs/experiments/packer-id-v1/data/fixtures/03f1ee4af4993c4e425d0eb9cc832a536cfe34d2e902a583fbaef4d8469544c2.stripped",
+    "sha256": "13c7f645578d5cadecd42e4699c67fe51e125d31b4ffebf3df7d434b44a9cd19",
+    "kind": "packed_in_place",
+    "packer": null,
+    "scores": [
+      6190987,
+      7594076,
+      -12619691,
+      -1165371
+    ]
+  },
+  {
+    "name": "resource stager",
+    "path": "malpedia/win.santa_stealer/1a277cba1676478bf3d47bec97edaa14f83f50bdd11e2a15d9e0936ed243fd64_unpacked",
+    "sha256": "1a277cba1676478bf3d47bec97edaa14f83f50bdd11e2a15d9e0936ed243fd64",
+    "kind": "stager_embedded",
+    "packer": null,
+    "scores": [
+      809200,
+      -4468213,
+      1803092,
+      1855891
+    ],
+    "location": ".rsrc/type=10/id=20"
+  },
+  {
+    "name": "overlay stager",
+    "path": "binfera-packs/.work/v3-vx-corpus/win.ghost_rat/95f3db5aa7d2d2251c22708368ab6bd55457c7cc51fae2a817bf88dc0e1648b6",
+    "sha256": "95f3db5aa7d2d2251c22708368ab6bd55457c7cc51fae2a817bf88dc0e1648b6",
+    "kind": "stager_embedded",
+    "packer": null,
+    "scores": [
+      -3881452,
+      -4863674,
+      6046058,
+      2699044
+    ],
+    "location": "overlay"
+  },
+  {
+    "name": "7-Zip SFX installer",
+    "path": "binfera-trusted-corpus/strings-downloads/raw/7z1900-x64.exe",
+    "sha256": "0f5d4dbbe5e55b7aa31b91e5925ed901fdf46a367491d81381846f05ad54c45e",
+    "kind": "bundler_installer",
+    "packer": "7z SFX",
+    "scores": [
+      -753279,
+      -1840039,
+      -900392,
+      3493675
+    ]
+  },
+  {
+    "name": "Inno installer",
+    "path": "binfera-packs/experiments/packer-id-v1/data/staging/installers/innosetup-6.7.3.exe",
+    "sha256": "9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732",
+    "kind": "bundler_installer",
+    "packer": "Inno",
+    "scores": [
+      -2996772,
+      -4223124,
+      6202096,
+      1017774
+    ]
+  },
+  {
+    "name": "NSIS installer",
+    "path": "binfera-packs/.work/v3-vx-corpus/win.njrat/007d46d927a363c8230644dd2d15336f69462c0d980269f560ad14e04910d1d0",
+    "sha256": "007d46d927a363c8230644dd2d15336f69462c0d980269f560ad14e04910d1d0",
+    "kind": "bundler_installer",
+    "packer": "NSIS",
+    "scores": [
+      -1577644,
+      -1461698,
+      -1699845,
+      4739153
+    ]
+  },
+  {
+    "name": "PyInstaller bundler",
+    "path": "binfera-packs/experiments/packer-id-v1/data/staging/installers/checksum-cli",
+    "sha256": "f47ead789f312c55ba9ce7171778b00ea8abe5017ae48eb28378c283c42f33a5",
+    "kind": "bundler_installer",
+    "packer": "PyInstaller",
+    "scores": [
+      4937846,
+      1297293,
+      -7386783,
+      1151637
+    ]
+  },
+  {
+    "name": "PuTTY",
+    "path": "benign-windows-apps/windows-oss-apps/PUTTY.EXE",
+    "sha256": "d01fdb5aae8f112526040a39b0bfb9e27d813003178645e65f8d1cfdb2a26c87",
+    "kind": null,
+    "packer": null,
+    "scores": [
+      8049447,
+      2157288,
+      -9463752,
+      -742978
+    ]
+  },
+  {
+    "name": "7-Zip command-line tool",
+    "path": "benign-windows-apps/windows-oss-apps/7zr.exe",
+    "sha256": "256feca8e274e5da655e2a284fabafd9f554365eb164862089dacd4e8276d282",
+    "kind": null,
+    "packer": null,
+    "scores": [
+      7623834,
+      2634561,
+      -8201028,
+      -2057365
+    ]
+  },
+  {
+    "name": "Sysinternals VMMap",
+    "path": "benign-windows-apps/windows-sysinternals/vmmap64.exe",
+    "sha256": "0b3731c524e6ba716f15087d85eae7e6225b6b51d4ae2fa6c142ff1523f57046",
+    "kind": null,
+    "packer": null,
+    "scores": [
+      -426343,
+      -2625683,
+      2212606,
+      839389
+    ]
+  },
+  {
+    "name": "Go GitHub CLI",
+    "path": "benign-windows-apps/windows-oss-apps/gh.exe",
+    "sha256": "c9d45316c3ee3270cca8a713c93f3fb48855ef8cffb90a80d356ad265a9c2275",
+    "kind": null,
+    "packer": null,
+    "scores": [
+      8505633,
+      2059365,
+      -7357359,
+      -3207642
+    ]
+  },
+  {
+    "name": "Rust ripgrep",
+    "path": "benign-windows-apps/windows-oss-apps/rg.exe",
+    "sha256": "f162b54de2adfc72d78adb1dbada2dedda111ae0a5e2f6e9500f4f909664c5d2",
+    "kind": null,
+    "packer": null,
+    "scores": [
+      7999273,
+      2327233,
+      -7873329,
+      -2453174
+    ]
+  }
+]

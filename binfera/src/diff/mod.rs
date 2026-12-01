@@ -72,6 +72,8 @@ pub struct InfoSummary {
     pub functions: usize,
     pub instructions: u64,
     pub packed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packing: Option<crate::packing::Packing>,
     pub source: String,
 }
 
@@ -223,7 +225,12 @@ fn summary(print: &Fingerprint) -> InfoSummary {
             .iter()
             .map(|function| u64::from(function.instructions))
             .sum(),
-        packed: print.header.packed.is_some(),
+        packed: print
+            .header
+            .packed
+            .as_ref()
+            .is_some_and(crate::packing::Packing::is_packed_in_place),
+        packing: print.header.packed.clone(),
         source: print.header.source.clone(),
     }
 }

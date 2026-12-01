@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { packingLabel } from "../packing";
 import { referencedStrings, stringsDelta, summaryOf } from "../compareModel";
 import type { Comparison, DiffDocument, ListDelta, RuleSummary } from "../compare";
 import { bytes } from "../workspace/labels";
@@ -20,7 +21,11 @@ function Versus({ d }: { d: DiffDocument }) {
     { label: "Functions", a: a.functions.toLocaleString(), b: b.functions.toLocaleString(), same: a.functions === b.functions },
     { label: "Instructions", a: a.instructions.toLocaleString(), b: b.instructions.toLocaleString(), same: a.instructions === b.instructions },
   ];
-  if (a.packed || b.packed) rows.push({ label: "Looks packed", a: a.packed ? "Yes" : "No", b: b.packed ? "Yes" : "No", same: a.packed === b.packed });
+  if (a.packing || b.packing || a.packed || b.packed) {
+    const left = a.packing ? packingLabel(a.packing) : a.packed ? "Packed" : "No packing indicators";
+    const right = b.packing ? packingLabel(b.packing) : b.packed ? "Packed" : "No packing indicators";
+    rows.push({ label: "Packing", a: left, b: right, same: left === right });
+  }
   const imphash = d.file_delta.imphash;
   if (imphash) rows.push({ label: "Imphash", a: <code>{imphash[0] ?? "none"}</code>, b: <code>{imphash[1] ?? "none"}</code>, same: false });
   return (
