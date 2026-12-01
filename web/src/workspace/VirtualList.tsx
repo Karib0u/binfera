@@ -48,12 +48,13 @@ export default function VirtualList<T>({ items, rowHeight, render, selected, emp
     return () => { el.removeEventListener("scroll", measure); ro.disconnect(); };
   }, [scroller]);
   // Bring the selected row into view when the selection changes, not on every scroll.
+  const selectedItem = selected === undefined ? undefined : items[selected];
   useEffect(() => {
     const el = scroller();
     if (!el || selected === undefined || selected < 0 || selected >= items.length) return;
     const start = offset(el), y = start + offsets[selected], h = offsets[selected + 1] - offsets[selected];
     if (y < el.scrollTop || y + h > el.scrollTop + el.clientHeight) { el.scrollTop = Math.max(0, y - el.clientHeight / 3); setTop(el.scrollTop - start); }
-  }, [selected]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [selectedItem]); // eslint-disable-line react-hooks/exhaustive-deps
   const first = Math.max(0, rowAt(top) - 6), last = Math.min(items.length, rowAt(top + height) + 7);
   const rows: ReactNode[] = [];
   for (let i = first; i < last; i++) rows.push(<div className="vrow" key={i} style={{ top: offsets[i], height: offsets[i + 1] - offsets[i] }}>{render(items[i], i)}</div>);

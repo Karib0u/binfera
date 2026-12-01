@@ -32,6 +32,7 @@ pub use result_document as rd;
 pub mod render;
 pub mod rules;
 pub mod target;
+pub mod triage;
 
 /// The crate version, as reported by `capa --version`.
 pub fn version() -> &'static str {

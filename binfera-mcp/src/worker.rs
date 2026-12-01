@@ -102,8 +102,10 @@ impl Worker {
         input: Arc<NamedTempFile>,
     ) -> Result<Self, String> {
         let started = Instant::now();
-        let mut child = Command::new(exe)
-            .arg("--decompile-serve")
+        let mut command = Command::new(exe);
+        crate::engine::configure_triage_pack(&mut command, exe, &target);
+        let mut child = command
+            .args(["--decompile-serve", "--triage"])
             .arg(input.path())
             .env_remove("BINFERA_RULES_DIR")
             .env_remove("CAPA_RULES_DIR")

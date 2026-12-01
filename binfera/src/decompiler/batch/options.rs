@@ -24,9 +24,26 @@ pub struct BatchOptions {
     pub shard: Option<(usize, usize)>,
     /// Attach recovery's per-address evidence to the `start` event (benchmark use).
     pub evidence: bool,
+    /// Attach learned triage profiles to the inventory using the existing native recovery.
+    pub triage: bool,
+    /// Optional pack for the trusted string filter.
+    pub triage_pack: Option<std::path::PathBuf>,
 }
 
 impl BatchOptions {
+    pub(super) fn collect_triage(&self, native: &Analysis) -> crate::triage::Profiles {
+        if !self.triage {
+            return Default::default();
+        }
+        let trusted_hashes = self
+            .triage_pack
+            .as_ref()
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|bytes| crate::family::FamilyPack::trusted_string_hashes(&bytes).ok())
+            .unwrap_or_default();
+        crate::triage::collect(native, &trusted_hashes)
+    }
+
     pub(super) fn validate(&self) -> Result<(), DecompileError> {
         if self
             .shard

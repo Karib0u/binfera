@@ -87,6 +87,9 @@ export interface CapaRule {
   name: string;
   namespace: string | null;
   scope: string;
+  /** Generated subscopes and rules without a static scope do not count toward triage. */
+  subscope?: boolean;
+  staticScope?: boolean;
   lib: boolean;
   attack: { id: string; tactic: string; technique: string; subtechnique: string }[];
   mbc: { id: string; objective: string; behavior: string; method: string }[];
@@ -253,6 +256,7 @@ export interface Analysis {
   arch: Arch;
   /** Sorted function entry points, known once recovery finishes. */
   order: number[];
+  triageProfiles?: ReadonlyMap<number, import("./triage").TriageProfile>;
   functions: Map<number, DecompiledFunction>;
   names: Map<number, string>;
   /** Globals the program fills with `GetProcAddress` and a literal name, by address: the API each holds. Shown like imports. */

@@ -1,0 +1,7 @@
+{
+  "excluded_namespace": "malware-family",
+  "excluded_rules": [
+    "resolve function by FIN8 fasthash",
+    "resolve function by Brute Ratel Badger hash"
+  ]
+}

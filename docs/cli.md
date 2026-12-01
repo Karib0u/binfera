@@ -96,6 +96,14 @@ Mach-O is detected automatically (or forced with `-f macho`), for thin or univer
 
 `binfera --help` and `binfera diff --help` list the rest. Python users can call the same engine (capability analysis, diff, image inspection and decompilation) through [`binfera-python`](https://github.com/Karib0u/binfera/tree/main/binfera-python/). The decompiler's scope and limits are in [Decompiler](decompiler.md), its API in [Decompiler design](decompiler-design.md).
 
+## Function triage
+
+`binfera sample.exe --triage --json` ranks recovered native functions by importance and gives up to three positive feature contributions per function. It runs native recovery once. `--triage-capa report.json` accepts the result of `binfera sample.exe --json` and uses the with-capa model. Malware-family, library, file-scope and generated subscope rules are excluded from the capability count.
+
+Use `--triage-pack base.bxfam` to apply the pack's trusted string filter. Without a trusted string table, the model counts eligible normalized string references as untrusted. Desktop, MCP and the browser use the available base pack when the profile is created.
+
+`--decompile-all --triage` adds a `triage` object keyed by decimal function address to the `start` record. The inventory includes native recovery features and instruction starts for later capa attribution. The desktop and browser sidebar and MCP `list_functions` use these profiles to show an initial ranking and update it when capa finishes.
+
 ## Decompilation stream
 
 `--decompile-all` emits NDJSON in this order:

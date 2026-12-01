@@ -31,7 +31,7 @@ function plan(req: EngineRequest): Plan {
     case "decompileOne": return { sample: true, args: ["{sample}", "--decompile-function", `0x${req.address.toString(16)}`, "--json", ...(req.resourceRetry ? ["--resource-retry"] : [])] };
     case "decompile": {
       const jobs = Math.max(1, navigator.hardwareConcurrency || 4);
-      return { sample: true, args: ["{sample}", "--decompile-all", "--jobs", String(jobs)] };
+      return { sample: true, args: ["{sample}", "--decompile-all", "--triage", "--jobs", String(jobs)] };
     }
     // The text files live in the run's working directory, so their `/name` becomes `name`.
     case "emulate": return { sample: true, args: emulateArgs("{sample}", req.address, req.callSites), stdin: req.request };

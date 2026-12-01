@@ -3,8 +3,9 @@
 //! server down) and keeps the results in an on-disk cache keyed by file hash and engine version.
 use crate::code_origin::FamilyAnalysis;
 use crate::worker::{Worker, WorkerPool};
+use serde::Deserialize;
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -12,6 +13,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use binfera::triage::{CapabilitySites, Profiles};
 use binfera_project::Project;
 use tempfile::NamedTempFile;
 
@@ -84,6 +86,7 @@ pub struct Index {
     pub callers: HashMap<u64, Vec<u64>>,
     /// Data address to the functions referencing it.
     pub refs_to: HashMap<u64, Vec<u64>>,
+    pub triage: Profiles,
     disk: Option<(PathBuf, Mutex<File>)>,
 }
 
@@ -115,6 +118,7 @@ impl Index {
             starts,
             callers: HashMap::new(),
             refs_to: HashMap::new(),
+            triage: read_triage(value),
             disk: None,
         })
     }
@@ -319,7 +323,7 @@ pub struct Engine {
     workers: WorkerPool,
     images: HashMap<String, Arc<Image>>,
     strings: HashMap<String, Arc<Vec<StringEntry>>>,
-    capability_counts: HashMap<String, Arc<HashMap<u64, usize>>>,
+    capability_sites: HashMap<String, Arc<CapabilitySites>>,
 }
 
 /// `FUN_00401000` out of `unsigned char * FUN_00401000(void)`.
@@ -350,7 +354,7 @@ impl Engine {
             workers: WorkerPool::new(),
             images: HashMap::new(),
             strings: HashMap::new(),
-            capability_counts: HashMap::new(),
+            capability_sites: HashMap::new(),
         }
     }
 
@@ -551,40 +555,15 @@ impl Engine {
         Ok(strings)
     }
 
-    /// How many non-library capability rules matched at each function's address.
-    pub fn capability_counts(&mut self, sha: &str) -> Arc<HashMap<u64, usize>> {
-        if let Some(counts) = self.capability_counts.get(sha) {
-            return Arc::clone(counts);
+    /// Only a completed capa run selects the post-capa model, even if it had zero hits.
+    pub fn capability_sites(&mut self, sha: &str) -> Option<Arc<CapabilitySites>> {
+        if let Some(sites) = self.capability_sites.get(sha) {
+            return Some(Arc::clone(sites));
         }
-        let mut counts: HashMap<u64, usize> = HashMap::new();
-        if let Ok(capa) = self.capa(sha) {
-            for rule in capa["rules"]
-                .as_object()
-                .into_iter()
-                .flat_map(|r| r.values())
-            {
-                if rule["meta"]["lib"].as_bool().unwrap_or(false) {
-                    continue;
-                }
-                let mut seen = HashSet::new();
-                for m in rule["matches"].as_array().into_iter().flatten() {
-                    let a = &m[0];
-                    if a["type"] == "absolute" {
-                        if let Some(v) = a["value"].as_u64() {
-                            if seen.insert(v) {
-                                *counts.entry(v).or_default() += 1;
-                            }
-                        }
-                    }
-                }
-            }
-            // Only cache a finished analysis; an unfinished one is retried.
-            let counts = Arc::new(counts);
-            self.capability_counts
-                .insert(sha.to_string(), Arc::clone(&counts));
-            return counts;
-        }
-        Arc::new(counts)
+        let sites = Arc::new(CapabilitySites::from_document(&self.capa(sha).ok()?));
+        self.capability_sites
+            .insert(sha.to_owned(), Arc::clone(&sites));
+        Some(sites)
     }
 
     /// Functions the signature matcher identified as library code: `(address, name)`.
@@ -714,10 +693,18 @@ impl Engine {
     }
 }
 
+fn read_triage(record: &Value) -> Profiles {
+    record
+        .get("triage")
+        .and_then(|value| Profiles::deserialize(value).ok())
+        .unwrap_or_default()
+}
+
 fn build_index(file: &PathBuf) -> Result<Index, String> {
     let mut reader = BufReader::new(File::open(file).map_err(|e| e.to_string())?);
     let mut functions = Vec::new();
     let mut names = HashMap::new();
+    let mut triage = Profiles::new();
     let mut offset = 0u64;
     let mut line = String::new();
     loop {
@@ -728,6 +715,9 @@ fn build_index(file: &PathBuf) -> Result<Index, String> {
         }
         if line.contains("\"type\":\"start\"") {
             if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                if value.get("triage").is_some() {
+                    triage = read_triage(&value);
+                }
                 if let Some(items) = value["names"].as_object() {
                     for (address, name) in items {
                         if let (Ok(address), Some(name)) = (address.parse::<u64>(), name.as_str()) {
@@ -792,6 +782,7 @@ fn build_index(file: &PathBuf) -> Result<Index, String> {
         by_address,
         callers,
         refs_to,
+        triage,
         disk: Some((file.clone(), Mutex::new(reader.into_inner()))),
     })
 }
@@ -822,10 +813,23 @@ fn run_job(exe: &Path, path: &Path, job: Job, target: &Path) -> Result<(), Strin
     }
     match job {
         // The CLI sizes the worker pool from the available cores and the recovered batch.
-        Job::Decompile => command.args(["--decompile-all", "--json"]),
+        Job::Decompile => command.args(["--decompile-all", "--triage", "--json"]),
         Job::Capa => command.arg("--json"),
     };
+    if job == Job::Decompile {
+        configure_triage_pack(&mut command, exe, target);
+    }
     run_cached(command, path, target, || Ok(()))
+}
+
+pub(crate) fn configure_triage_pack(command: &mut Command, exe: &Path, target: &Path) {
+    if let Some(pack) = target
+        .parent()
+        .and_then(Path::parent)
+        .and_then(|data| binfera_project::find_family_pack(data, Some(exe)))
+    {
+        command.env("BINFERA_TRIAGE_PACK", pack);
+    }
 }
 
 /// Run an engine command with a verified input and publish only completed output.
@@ -971,21 +975,22 @@ printf '%s\n' '{"sections":[{"va":4096,"off":0,"size":13,"perms":"r"}]}'
         std::fs::write(
             &exe,
             r#"#!/bin/sh
-case "$3" in
+for sample; do :; done
+case "$sample" in
     */first)
         printf 'first start\n'
-        touch "$3.started"
+        touch "$sample.started"
         for i in $(seq 500); do
-            [ -f "${3%/*}/second.started" ] && break
+            [ -f "${sample%/*}/second.started" ] && break
             sleep 0.01
         done
         printf 'first done\n'
         ;;
     */second)
         printf 'second start\n'
-        touch "$3.started"
+        touch "$sample.started"
         for i in $(seq 500); do
-            [ -f "${3%/*}/release" ] && break
+            [ -f "${sample%/*}/release" ] && break
             sleep 0.01
         done
         printf 'second error\n' >&2

@@ -171,6 +171,7 @@ const FLAGS: &[(&str, bool)] = &[
     ("--json", false),
     ("--rules", true),
     ("--decompile-all", false),
+    ("--triage", false),
     ("--decompile-function", true),
     ("--jobs", true),
     ("--no-capabilities", false),
@@ -202,6 +203,9 @@ fn is_hex(text: &str) -> bool {
 fn validate_args(args: &[String], files: &HashMap<String, String>) -> Result<(), String> {
     let bad = |arg: &str| Err(format!("argument `{arg}` is not allowed"));
     let has = |flag: &str| args.iter().any(|a| a == flag);
+    if has("--triage") && !has("--decompile-all") {
+        return bad("--triage");
+    }
     // Emulation flags only make sense together, and never with another run's flags.
     if has("--emulate") {
         let allowed = [
@@ -499,6 +503,8 @@ pub async fn run_engine(
     let uses_pack = request.args.iter().any(|a| a == "{family_pack}");
     let family_pack = if uses_pack {
         Some(family_pack_path(&app, &engine)?.ok_or("no family fingerprint pack installed")?)
+    } else if request.args.iter().any(|a| a == "--triage") {
+        family_pack_path(&app, &engine).ok().flatten()
     } else {
         None
     };
@@ -603,6 +609,11 @@ fn run_blocking(
             })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if request.args.iter().any(|a| a == "--triage") {
+            if let Some(pack) = &family_packs.base {
+                command.env("BINFERA_TRIAGE_PACK", pack);
+            }
+        }
         // Its own process group on Unix, so cancelling reaches the `--jobs` worker processes.
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut command, 0);

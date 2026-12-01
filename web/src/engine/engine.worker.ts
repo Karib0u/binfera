@@ -113,6 +113,10 @@ self.onmessage = async (ev: MessageEvent<EngineRequest>) => {
       // The decompiler needs about half the capability worker's memory per instruction and has no
       // rule set to hold, so it keeps going past the build's default limit (web/README.md).
       args = ["/sample.bin", "--decompile-all", "--no-resource-retry", "--shard", `${req.shard[0]}/${req.shard[1]}`, "--max-instructions", "3500000"];
+      if (req.shard[0] === 0) {
+        args.push("--triage");
+        if (req.data["triage.bxfam"]) args.push("--triage-pack", "/sigs/triage.bxfam");
+      }
     }
     if (req.raw && req.kind !== "family") args.push("--format", req.raw.format, "--os", req.raw.os);
     let code = 0;

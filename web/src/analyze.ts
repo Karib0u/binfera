@@ -1,4 +1,5 @@
 import type { Arch } from "./graph";
+import type { TriageProfile } from "./triage";
 import type { Analysis, DecompiledFunction, FamilyReport, Packing } from "./types";
 import { addFamilyOverlay, loadAssets, loadEngine, loadEngineId, loadFamilyPacks, NATIVE, pickNativeFamilyOverlay, pickNativeFamilyPack, removeFamilyOverlay, removeNativeFamilyOverlay, setCustomFamilyPack, winApiFor } from "./engine/assets";
 import { summarizeCapa } from "./engine/capa";
@@ -10,7 +11,7 @@ import type { RawCodeOptions } from "./engine/engine.worker";
 import { shellcodePayload } from "./engine/shellcode";
 
 type Event =
-  | { type: "start"; warnings?: string[]; functions: number[]; names?: Record<string, string>; resolved?: Record<string, string>; arch?: Arch; packed?: Packing | null }
+  | { type: "start"; warnings?: string[]; functions: number[]; names?: Record<string, string>; resolved?: Record<string, string>; arch?: Arch; packed?: Packing | null; triage?: Record<string, TriageProfile> }
   | { type: "settled" }
   | { type: "done"; warnings?: string[] }
   | ({ type: "function" } & DecompiledFunction);
@@ -65,15 +66,18 @@ export async function analyze(file: File, onUpdate: (a: Analysis) => void, signa
   };
 
   const functionAddresses = new Set<number>();
+  let inventoryReady = false;
   const settledShards = new Set<number>();
   const onLine = (line: string, shard?: number) => {
-    if (!line.trim()) return;
+    if (signal.aborted || !line.trim()) return;
     const e = JSON.parse(line) as Event;
     if (e.type === "start") {
       a.fileWarnings = [...new Set([...(a.fileWarnings ?? []), ...(e.warnings ?? [])])];
       // A later shard can start after another has already discovered extra callees.
       for (const address of e.functions) functionAddresses.add(address);
-      a.order = [...functionAddresses].sort((x, y) => x - y);
+      // Shard zero supplies the profiles. Keep earlier discoveries and publish the inventory with its ranking.
+      inventoryReady ||= shard === undefined || shard === 0;
+      if (inventoryReady) a.order = [...functionAddresses].sort((x, y) => x - y);
       for (const [address, name] of Object.entries(e.names ?? {})) {
         const at = Number(address);
         if (a.names.get(at) !== name) {
@@ -85,6 +89,11 @@ export async function analyze(file: File, onUpdate: (a: Analysis) => void, signa
       if (e.resolved) a.resolved = new Map(Object.entries(e.resolved).map(([address, name]) => [Number(address), name]));
       a.arch = e.arch ?? null;
       a.packed = e.packed ?? null;
+      if (e.triage) {
+        a.triageProfiles = new Map(Object.entries(e.triage).map(([address, profile]) => [Number(address), profile]));
+        publish();
+        return;
+      }
     }
     else if (e.type === "settled" || e.type === "done") {
       if (shard !== undefined) {
@@ -101,7 +110,7 @@ export async function analyze(file: File, onUpdate: (a: Analysis) => void, signa
       // A callee the decompiler found that recovery never listed: make it a navigable function.
       if (!functionAddresses.has(e.address)) {
         functionAddresses.add(e.address);
-        a.order = [...a.order, e.address].sort((x, y) => x - y);
+        if (inventoryReady) a.order = [...a.order, e.address].sort((x, y) => x - y);
       }
     }
     flush();
@@ -268,7 +277,7 @@ export async function analyze(file: File, onUpdate: (a: Analysis) => void, signa
   if (cached) {
     try {
       const info = JSON.parse(await cached.image.text()) as ImageMetadata;
-      const capa = summarizeCapa(JSON.parse(await cached.capa.text()));
+      a.capa = summarizeCapa(JSON.parse(await cached.capa.text()));
       a.ready = true;
       applyImage(info);
       const lines = (await cached.decomp.text()).split("\n");
@@ -278,7 +287,6 @@ export async function analyze(file: File, onUpdate: (a: Analysis) => void, signa
         await new Promise<void>(resolve => setTimeout(resolve, 0));
       }
       if (signal.aborted) return;
-      a.capa = capa;
       a.settled = true;
       a.done = true;
       publish();
@@ -302,7 +310,10 @@ export async function analyze(file: File, onUpdate: (a: Analysis) => void, signa
       a.ready = false;
       settledShards.clear();
       functionAddresses.clear();
+      inventoryReady = false;
+      a.capa = null;
       a.order = [];
+      a.triageProfiles = undefined;
       a.image = null;
       a.entry = null;
       a.strings = [];
@@ -352,8 +363,10 @@ export async function analyze(file: File, onUpdate: (a: Analysis) => void, signa
       (l) => (json += l), stop.signal,
     );
     a.capa = summarizeCapa(JSON.parse(json), raw ? 0 : undefined);
-    if (!stop.signal.aborted) capaJson = json;
-    flush();
+    if (!stop.signal.aborted) {
+      capaJson = json;
+      if (inventoryReady) publish(); else flush();
+    }
   })().catch((e) => failed(e, (m) => (a.capaError = m), false));
 
   // Natively one run does the sharding itself (`--jobs`), so it is a single request here.
@@ -361,7 +374,7 @@ export async function analyze(file: File, onUpdate: (a: Analysis) => void, signa
   const decompile = () => Promise.all(
     Array.from({ length: shards }, (_, i) =>
       runEngine(
-        { kind: "decompile", module: assets.module, sample: bytes.slice(0), data: assets.data("decompile"), shard: [i, shards], raw },
+        { kind: "decompile", module: assets.module, sample: bytes.slice(0), data: assets.data("decompile", i === 0), shard: [i, shards], raw },
         line => { onLine(line, i); if (sha256 && engineId) decompLines.push(line); }, stop.signal,
       ),
     ),

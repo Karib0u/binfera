@@ -85,6 +85,16 @@ impl PreparedSessionFacts {
         })
     }
 
+    pub(super) fn mark_triage_libraries(&self, profiles: &mut crate::triage::Profiles) {
+        if let FormatFacts::Pe(pe) = &self.format {
+            for address in pe.libraries.keys() {
+                if let Some(profile) = profiles.get_mut(address) {
+                    profile.mark_library();
+                }
+            }
+        }
+    }
+
     pub(super) fn open_timed(
         self,
         analysis: &Analysis,
