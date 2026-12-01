@@ -17,6 +17,18 @@ Notable changes to binfera. Format follows [Keep a Changelog](https://keepachang
 - **Faster native batch decompilation.** Larger batches run in parallel by default, CLI shards balance work by instruction count, and workers reuse analysis data across requests. Resource-limited retries use a shorter budget. [CLI guide](docs/cli.md#decompilation-stream)
 - **Workbench navigation.** The command palette supports more keyboard actions, menus and dialogs improve keyboard accessibility, and mobile Strings filters are easier to use.
 
+#### Native decompilation benchmarks
+
+New timings are from a native release build at `dff1d93`. Batch timings use `--decompile-all`. Agents previously waited for the full batch. The `--decompile-serve` worker now returns individual functions on demand.
+
+| Binary | Previous default batch | Previous `--jobs 8` batch | New default batch | New MCP first function |
+| --- | ---: | ---: | ---: | ---: |
+| `register_abi.exe` (PE64 Go) | 42.24 s | 38.19 s | 5.27 s (8.0× faster) | 1,071 ms |
+| `libjq.1.dylib` (Mach-O arm64) | 16.22 s | 4.34 s | 2.58 s (6.3× faster) | 272 ms |
+| `/usr/bin/curl` (Mach-O x86-64) | 15.72 s | 8.34 s | 8.05 s (2.0× faster) | 131 ms |
+
+Single-worker wall time fell by 5% to 52%, depending on the sample. Output matched between `--jobs 1` and the new default on all three samples.
+
 ### Fixed
 
 - **Decompiling mingw x64 programs:** a call followed only by padding up to the next function's unwind entry (mingw's `__stack_chk_fail` and `__report_error`) was treated as returning, so every function with a stack cookie check ran on into the functions after it. On a 1 MB jq build a 46-byte check came out as 657 lines and decompiling the whole file took over half an hour; the check is now 6 lines and the file decompiles in about 30 s. Capability analysis is unchanged: the rule applies to the decompiler's recovery only.
