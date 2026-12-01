@@ -6,7 +6,7 @@
 //! three analysis kinds are kept (image metadata, capabilities, decompile-all); single-function
 //! decompiles and diffs are cheap or depend on other inputs.
 //!
-//! The files are the ones `binfera mcp` keeps (`<data dir>/cache/<sha>-<engine version>.<kind>`), so
+//! The files are the ones `binfera mcp` keeps (`<data dir>/cache/<sha>-<engine version>.<kind>`, with an API-hash pack key in the decompiler filename), so
 //! whichever of the desktop app and an AI agent analyses a file first, the other reuses the result.
 //! The engine version is the sidecar's own `--version` text, which names its rules too. Set
 //! `BINFERA_NO_CACHE=1` to bypass the cache, for example while working on the engine itself.
@@ -20,6 +20,7 @@ pub struct Cache {
     dir: PathBuf,
     /// The engine's version text with everything but letters, digits and dots replaced, as `binfera mcp` names its files.
     version: String,
+    api_hash_key: Option<String>,
 }
 
 /// Which stored file a run belongs to, or `None` for runs not worth keeping: the three analysis
@@ -96,18 +97,43 @@ fn engine_version(program: &Path) -> String {
         .clone()
 }
 
+pub fn api_hash_pack(program: &Path) -> Option<PathBuf> {
+    let explicit = std::env::args_os()
+        .skip(1)
+        .skip_while(|arg| arg != "--api-hash-pack")
+        .nth(1)
+        .map(PathBuf::from);
+    binfera_project::find_api_hash_pack(
+        explicit.as_deref(),
+        &binfera_project::data_dir(),
+        Some(program),
+    )
+}
+
 impl Cache {
     pub fn open(program: &Path) -> Cache {
         Cache {
             dir: binfera_project::data_dir().join("cache"),
             version: engine_version(program),
+            api_hash_key: binfera_project::api_hash_cache_key(api_hash_pack(program).as_deref())
+                .ok(),
         }
     }
 
     fn entry(&self, sha: &str, args: &[String]) -> Option<PathBuf> {
+        let kind = kind(args)?;
+        if kind == "decomp.jsonl" {
+            self.decompile_entry(sha)
+        } else {
+            Some(self.dir.join(format!("{sha}-{}.{kind}", self.version)))
+        }
+    }
+
+    fn decompile_entry(&self, sha: &str) -> Option<PathBuf> {
+        let key = self.api_hash_key.as_deref()?;
         Some(
             self.dir
-                .join(format!("{sha}-{}.{}", self.version, kind(args)?)),
+                .join(format!("{sha}-{}-{key}.decomp.jsonl", self.version)),
         )
     }
 
@@ -133,9 +159,7 @@ impl Cache {
 
     /// True when the decompilation of `sha` is stored: opening it again is immediate.
     pub fn has(&self, sha: &str) -> bool {
-        self.dir
-            .join(format!("{sha}-{}.decomp.jsonl", self.version))
-            .is_file()
+        self.decompile_entry(sha).is_some_and(|path| path.is_file())
     }
 }
 
@@ -227,6 +251,7 @@ mod tests {
         let cache = Cache {
             dir: dir.path().to_path_buf(),
             version: "1.0.0".into(),
+            api_hash_key: Some("apihash1.core".into()),
         };
         let sha = "a".repeat(64);
         let run = args(&["{sample}", "--decompile-all", "--jobs", "8"]);
@@ -259,10 +284,10 @@ mod tests {
         assert_eq!(lines, ["{\"type\":\"start\"}", "{\"type\":\"done\"}"]);
         assert!(cache.has(&sha));
         assert!(std::fs::metadata(&path).unwrap().modified().unwrap() > old);
-        // The file is the one `binfera mcp` reads: `<sha>-<version>.decomp.jsonl`.
+        // The file is the one `binfera mcp` reads: `<sha>-<version>-<pack key>.decomp.jsonl`.
         assert!(dir
             .path()
-            .join(format!("{sha}-1.0.0.decomp.jsonl"))
+            .join(format!("{sha}-1.0.0-apihash1.core.decomp.jsonl"))
             .is_file());
         // A different run of the same sample is not confused with it.
         assert!(cache
@@ -276,6 +301,7 @@ mod tests {
         let cache = Cache {
             dir: dir.path().into(),
             version: "test".into(),
+            api_hash_key: Some("apihash1.core".into()),
         };
         let sha = "a".repeat(64);
         let run = args(&["{sample}", "--decompile-all"]);

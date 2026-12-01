@@ -599,6 +599,16 @@ fn run_blocking(
             args.push(arg);
         }
         let mut command = Command::new(&program);
+        if request.args.iter().any(|arg| {
+            matches!(
+                arg.as_str(),
+                "--decompile-all" | "--decompile-function" | "--emulate"
+            )
+        }) {
+            if let Some(path) = cache::api_hash_pack(&program) {
+                command.arg("--api-hash-pack").arg(path);
+            }
+        }
         command
             .args(&args)
             .current_dir(&dir)

@@ -8,7 +8,7 @@ use std::io::{BufRead, Write};
 pub(super) fn run(bytes: &[u8], cli: &Cli) -> Result<(), CliError> {
     let mut session = OnDemandDecompiler::open(
         bytes,
-        &decompiler_options(cli),
+        &decompiler_options(cli)?,
         cli.decompile_cache.as_deref(),
     )
     .map_err(decompile_error)?;
@@ -18,6 +18,7 @@ pub(super) fn run(bytes: &[u8], cli: &Cli) -> Result<(), CliError> {
         "functions": session.functions(),
         "names": session.names(),
         "arch": session.arch(),
+        "resolved_api_hashes": session.resolved_api_hashes(),
     });
     if !session.triage().is_empty() {
         ready["triage"] = json!(session.triage());

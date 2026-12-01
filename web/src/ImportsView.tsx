@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Analysis } from "./types";
 import { revealIn } from "./workspace/panels";
 import { FunctionReferences } from "./views/FunctionReferences";
+import { ResolvedApiHashes } from "./views/ResolvedApiHashes";
+import { apiHashName } from "./resolved";
 
 const hex = (n: number) => "0x" + n.toString(16);
 const PAGE = 300;
@@ -30,6 +32,9 @@ export default function ImportsView({ a, refs, label, onFn, onAddr, onBytes, onS
     return [...g].sort(([x], [y]) => x.localeCompare(y));
   }, [image, needle]);
   const exports = useMemo(() => (image?.exports ?? []).filter((e) => !needle || e.name.toLowerCase().includes(needle)), [image, needle]);
+  const hashes = useMemo(() => (a.resolved_api_hashes ?? []).filter((hit) =>
+    !needle || [apiHashName(hit), hit.value, hit.variant, ...hit.module_alternatives].some((value) => value.toLowerCase().includes(needle)),
+  ), [a.resolved_api_hashes, needle]);
   useEffect(() => {
     const i = groups.flatMap(([, rows]) => rows).findIndex((i) => cursor != null && i.va > 0 && cursor >= i.va && cursor < i.va + (image?.ptrSize ?? 1));
     const e = exports.findIndex((e) => e.va === cursor);
@@ -47,6 +52,7 @@ export default function ImportsView({ a, refs, label, onFn, onAddr, onBytes, onS
       <div className="tools flat">
         <input placeholder="Search imports and exports" value={query} onChange={(e) => { setQuery(e.target.value); setLimit(PAGE); }} />
       </div>
+      <ResolvedApiHashes hits={hashes} onGoto={onAddr} onBytes={onBytes} />
       {exports.length > 0 && (
         <section>
           <h2>Exports <small>{exports.length}</small></h2>
@@ -108,7 +114,7 @@ export default function ImportsView({ a, refs, label, onFn, onAddr, onBytes, onS
         </section>
       ))}
       {shown >= limit && <button className="ghost more" onClick={() => setLimit(limit + PAGE * 3)}>Show more</button>}
-      {!groups.length && !exports.length && <p className="empty">{image?.imports.length || image?.exports.length ? "No matches." : "No import or export table in this file."}</p>}
+      {!groups.length && !exports.length && !hashes.length && <p className="empty">{image?.imports.length || image?.exports.length || a.resolved_api_hashes?.length ? "No matches." : "No import or export table in this file."}</p>}
     </div>
   );
 }

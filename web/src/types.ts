@@ -6,10 +6,27 @@ import type { ShellcodeEncoding } from "./engine/shellcode";
 export type Arch = "x86" | "x64" | "aarch64" | "arm" | "mips" | "mipsel" | "cil" | null;
 export type AsmRow = [number, string, string];
 
+export interface ResolvedApiHash {
+  variant: string;
+  xor_key: number | null;
+  module: string;
+  name: string;
+  module_alternatives: string[];
+  address: number;
+  site_rva: number;
+  function: number;
+  value: string;
+  reference_address: number | null;
+  resolver_call: number | null;
+  indirect_call_target: number | null;
+  indirect_call_site: number | null;
+}
+
 export interface DecompiledFunction {
   address: number;
   name?: string | null;
   text?: string;
+  resolved_api_hashes?: ResolvedApiHash[];
   /** Gaps only; each one makes the output incomplete. */
   warnings?: string[];
   /** Informational (modeled effects, inferred types); not shown in the banner. */
@@ -261,6 +278,7 @@ export interface Analysis {
   names: Map<number, string>;
   /** Globals the program fills with `GetProcAddress` and a literal name, by address: the API each holds. Shown like imports. */
   resolved?: Map<number, string>;
+  resolved_api_hashes?: ResolvedApiHash[];
   /** Retry one browser function with longer limits, retaining its listing and references. */
   retryFunction?: (address: number) => Promise<void>;
   /**

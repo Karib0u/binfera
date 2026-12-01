@@ -28,6 +28,8 @@ pub struct BatchOptions {
     pub triage: bool,
     /// Optional pack for the trusted string filter.
     pub triage_pack: Option<std::path::PathBuf>,
+    /// A validated offline API-hash pack for the recovered image.
+    pub api_hash_pack: Option<crate::api_hash::Database>,
 }
 
 impl BatchOptions {
@@ -90,7 +92,7 @@ impl BatchOptions {
             }
             _ => None,
         };
-        if let Some(convention) = convention {
+        let (mut facts, analysis) = if let Some(convention) = convention {
             let compatible = match self.format {
                 Format::Sc32 => matches!(self.arch.as_deref().unwrap_or("auto"), "auto" | "i386"),
                 Format::Sc64 => matches!(
@@ -107,6 +109,10 @@ impl BatchOptions {
             DecompilerSession::prepare_shellcode(bytes, convention)
         } else {
             DecompilerSession::prepare_bytes(bytes, self.arch.as_deref(), signature_jobs)
+        }?;
+        if let Some(pack) = &self.api_hash_pack {
+            facts.apply_api_hash_pack(&analysis, pack)?;
         }
+        Ok((facts, analysis))
     }
 }

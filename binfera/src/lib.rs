@@ -2,6 +2,7 @@
 
 pub mod address;
 pub mod api;
+pub mod api_hash;
 pub(crate) mod bundled;
 pub mod capabilities;
 pub mod com;

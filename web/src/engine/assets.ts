@@ -20,6 +20,7 @@ export const NATIVE = false;
 export interface Progress { label: string; fraction: number | null; stage?: "engine" | "data" }
 
 const base = import.meta.env.BASE_URL;
+const API_HASH_PACK = "api-hash-v1.pack";
 const FAMILY_PACK = `${base}sigs/family.bxfam`;
 const SIGNATURES = ["1_flare_msvc_rtf_32_64.sig", "2_flare_msvc_atlmfc_32_64.sig", "3_flare_common_libs.sig"];
 
@@ -87,10 +88,11 @@ export interface Assets {
   /** Files for the module's `/sigs`. Fresh copies per call, since workers take ownership. */
   data(kind: "capa" | "decompile", triage?: boolean): Record<string, ArrayBuffer>;
   rules: Record<string, string>;
+  apiHashLoaded?: boolean;
 }
 
 /** `familyPack` also fetches the hosted family pack here, so its download is counted with the rest instead of running silently afterwards. */
-export async function loadAssets(arch: Arch, onProgress: (p: Progress | null) => void, signatures = true, winApi: WinApi = null, familyPack = false): Promise<Assets> {
+export async function loadAssets(arch: Arch, onProgress: (p: Progress | null) => void, signatures = true, winApi: WinApi = null, familyPack = false, apiHash = false): Promise<Assets> {
   downloads.clear();
   stage = "data";
   listener = onProgress;
@@ -98,7 +100,7 @@ export async function loadAssets(arch: Arch, onProgress: (p: Progress | null) =>
   try {
     const fid = arch ? `fid-${arch}.pack` : null;
     const winapi = winApi ? `winapi${winApi}.pack` : null;
-    const [module, sigs, pack, api, rules, family] = await Promise.all([
+    const [module, sigs, pack, api, rules, family, hashes] = await Promise.all([
       loadModule(),
       Promise.all(signatures ? SIGNATURES.map((n) => download(`${base}sigs/${n}`)) : []),
       fid ? download(`${base}sigs/${fid}z`).then(async (bytes) => new Uint8Array(await new Response(
@@ -109,17 +111,22 @@ export async function loadAssets(arch: Arch, onProgress: (p: Progress | null) =>
       winapi ? download(`${base}sigs/${winapi}`) : Promise.resolve(null),
       download(`${base}rules.json`).then((b) => JSON.parse(new TextDecoder().decode(b)) as Record<string, string>),
       familyPack ? loadBaseFamilyPack() : null,
+      apiHash ? download(`${base}sigs/${API_HASH_PACK}`).then((bytes) =>
+        new TextDecoder().decode(bytes.subarray(0, 8)) === "APIHDB01" ? bytes : null,
+      ).catch(() => null) : null,
     ]);
     const copy = (b: Uint8Array<ArrayBuffer>) => b.slice().buffer;
     return {
       module,
       rules,
+      apiHashLoaded: !!hashes,
       data(kind, triage) {
         const files: Record<string, ArrayBuffer> = {};
         sigs.forEach((bytes, i) => (files[SIGNATURES[i]] = copy(bytes)));
         if (kind === "decompile" && fid && pack) files[fid] = copy(pack);
         if (kind === "decompile" && winapi && api) files[winapi] = copy(api);
         if (triage && family?.format === "BXFAM003") files["triage.bxfam"] = copy(family.bytes);
+        if (kind === "decompile" && hashes) files[API_HASH_PACK] = copy(hashes);
         return files;
       },
     };
@@ -145,7 +152,7 @@ export function loadEngineId(): Promise<string | null> {
   return engineId ??= download(`${base}rules.json`)
     .then(async bytes => {
       const hash = await digest(bytes.buffer);
-      return hash ? `${wasmUrl}:${hash}` : null;
+      return hash ? `${wasmUrl}:${hash}:${API_HASH_PACK}` : null;
     })
     .catch(() => { engineId = null; return null; });
 }

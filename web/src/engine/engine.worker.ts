@@ -119,6 +119,9 @@ self.onmessage = async (ev: MessageEvent<EngineRequest>) => {
       }
     }
     if (req.raw && req.kind !== "family") args.push("--format", req.raw.format, "--os", req.raw.os);
+    if ((req.kind === "decompile" || req.kind === "decompileOne" || req.kind === "emulate") && req.data["api-hash-v1.pack"]) {
+      args.push("--api-hash-pack", "/sigs/api-hash-v1.pack");
+    }
     let code = 0;
     try { code = mod.callMain(args) ?? 0; } catch (e) {
       const status = (e as { status?: number }).status;

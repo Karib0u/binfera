@@ -258,7 +258,7 @@ fn cache_hits_and_cached_exhaustion_preserve_the_work_limit() -> anyhow::Result<
         .exports
         .iter()
         .find(|e| e.name == Some("switches"))
-        .unwrap();
+        .ok_or_else(|| anyhow::anyhow!("switches export missing from the fixture"))?;
     let target = pe.image_base + switches.rva as u64;
     let mut max_work = 200;
     while max_work <= 100_000 {

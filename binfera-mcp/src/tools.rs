@@ -412,6 +412,12 @@ impl Tools {
         let mut wait_for_origin = true;
         if let Ok(index) = self.engine.functions(&project) {
             overview["functions_discovered"] = json!(index.functions.len());
+            overview["resolved_api_hash_count"] = json!(index.resolved_api_hashes.len());
+            overview["resolved_api_hashes"] = json!(index
+                .resolved_api_hashes
+                .iter()
+                .take(200)
+                .collect::<Vec<_>>());
             wait_for_origin = index.is_complete();
         }
         match self
@@ -805,6 +811,7 @@ impl Tools {
             "strings": strings,
             "data_reference_count": entry.data_refs.len(),
             "comments": comments,
+            "resolved_api_hashes": record["resolved_api_hashes"].as_array().map(Vec::as_slice).unwrap_or_default(),
             "instruction_comment_count": instruction_comments.len(),
             "assembly": assembly,
             "variables_renamed": variables,
@@ -1256,7 +1263,7 @@ impl Handler for Tools {
              "inputSchema": schema(json!({"project_id":project,"search":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}}), &["project_id"])},
             {"name":"list_functions","description":"Recovered functions with current names and a starred boolean, paginated (limit <= 200). filter: all | undocumented (not yet annotated; excludes trusted, library and symbol-named functions) | documented | library | unexamined. origin: all | malware | shared | unique | trusted. Unnamed Trusted functions show the pack's trusted symbol as name, marked name_source: pack_trusted. sort: address | importance (learned recovery score with up to three positive feature contributions, updated after capa) | bottom_up (callees before callers, so names build on each other). Importance is available with the native inventory. Graph metrics become available with the full index.",
              "inputSchema": schema(json!({"project_id":project,"filter":{"type":"string"},"origin":{"type":"string","enum":["all","malware","shared","unique","trusted"]},"sort":{"type":"string","enum":["address","importance","bottom_up"]},"search":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}}), &["project_id"])},
-            {"name":"get_function","description":"Pseudocode (with your annotations applied), referenced strings, callers, callees, comments, warnings and code origin when available. Long bodies are paged with offset/max_chars. include_assembly=true adds the instruction list (address and text, paged with assembly_offset/assembly_limit), which is where instruction comments attach. Reading a function marks it examined. Strings carry their String Reuse origin when known; hide_trusted drops Trusted strings. An unnamed Trusted function uses the pack's trusted symbol as name, marked name_source: pack_trusted. Caller information becomes available when the full analysis is ready.",
+            {"name":"get_function","description":"Pseudocode (with your annotations applied), referenced strings, callers, callees, resolved API hashes, comments, warnings and code origin when available. Long bodies are paged with offset/max_chars. include_assembly=true adds the instruction list (address and text, paged with assembly_offset/assembly_limit), which is where instruction comments attach. Reading a function marks it examined. Strings carry their String Reuse origin when known; hide_trusted drops Trusted strings. An unnamed Trusted function uses the pack's trusted symbol as name, marked name_source: pack_trusted. Caller information becomes available when the full analysis is ready.",
              "inputSchema": schema(json!({"project_id":project,"address":address,"offset":{"type":"integer"},"max_chars":{"type":"integer"},"hide_trusted":{"type":"boolean"},"include_assembly":{"type":"boolean"},"assembly_offset":{"type":"integer"},"assembly_limit":{"type":"integer"}}), &["project_id","address"])},
             {"name":"search_symbols","description":"Case-insensitive substring search across function names (current and original), imports, exports and strings. Strings and imports list the functions that reference them, which is the fastest way to find the code behind an interesting string or API. kinds: any of function, import, export, string. String results carry their String Reuse origin when a pack has string data; string_origin (all | malware | shared | unique | trusted) filters them and hide_trusted drops Trusted strings.",
              "inputSchema": schema(json!({"project_id":project,"query":{"type":"string"},"kinds":{"type":"array","items":{"type":"string","enum":["function","import","export","string"]}},"string_origin":{"type":"string","enum":["all","malware","shared","unique","trusted"]},"hide_trusted":{"type":"boolean"},"offset":{"type":"integer"},"limit":{"type":"integer"}}), &["project_id","query"])},
@@ -1360,7 +1367,7 @@ mod tests {
                 }],
             )
             .unwrap();
-        std::fs::write(dir.path().join(format!("{sha}-test.decomp.jsonl")),
+        std::fs::write(dir.path().join(format!("{sha}-test-apihash1.core.decomp.jsonl")),
             "{\"type\":\"function\",\"address\":16,\"name\":\"FUN_00000010\",\"text\":\"void FUN_00000010() {}\"}\n{\"type\":\"function\",\"address\":32,\"name\":\"FUN_00000020\",\"text\":\"void FUN_00000020() {}\"}\n").unwrap();
         let engine = Engine::new("unused".into(), dir.path().into(), "test".into());
         let mut tools = Tools::new(store, engine, "test".into());

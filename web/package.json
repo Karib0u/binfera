@@ -8,6 +8,7 @@
     "build:wasm": "sh scripts/build-wasm.sh",
     "test:macho": "node scripts/check-macho.mjs",
     "test:risc": "node scripts/check-risc-graph.mjs && node scripts/check-risc.mjs",
+    "test:api-hash": "node scripts/check-api-hash.mjs",
     "test:image": "node scripts/check-image.mjs",
     "test:virtualization": "node scripts/check-virtualization.mjs",
     "test:workbench": "node scripts/check-workbench.mjs",

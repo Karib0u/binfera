@@ -27,11 +27,12 @@ export interface Assets {
   module: WebAssembly.Module;
   data(kind: "capa" | "decompile", triage?: boolean): Record<string, ArrayBuffer>;
   rules: Record<string, string>;
+  apiHashLoaded?: boolean;
 }
 
 const assets: Assets = { module: null as unknown as WebAssembly.Module, data: () => ({}), rules: {} };
 
-export async function loadAssets(_arch: Arch, _onProgress: (p: Progress | null) => void, _signatures = true, _winApi: WinApi = null, _familyPack = false): Promise<Assets> {
+export async function loadAssets(_arch: Arch, _onProgress: (p: Progress | null) => void, _signatures = true, _winApi: WinApi = null, _familyPack = false, _apiHash = false): Promise<Assets> {
   return assets;
 }
 

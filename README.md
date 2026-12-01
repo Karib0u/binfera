@@ -32,7 +32,7 @@ binfera pairs a Rust analysis engine with an embedded native decompiler (Ghidra'
 
 ## What it does
 
-- **Decompiled C for every function.** x86, x86-64 and AArch64 in PE, ELF and supported Mach-O images, plus ARM32/Thumb (PE, ELF), classic MIPS32 (ELF) and .NET IL. Includes Windows API prototypes, symbolic flag constants and resolved `GetProcAddress` calls. See the [supported scope](docs/decompiler.md).
+- **Decompiled C for every function.** x86, x86-64 and AArch64 in PE, ELF and supported Mach-O images, plus ARM32/Thumb (PE, ELF), classic MIPS32 (ELF) and .NET IL. Includes Windows API prototypes, symbolic flag constants and resolved `GetProcAddress` calls. See the [supported scope](docs/decompiler.md). [Offline API hash resolution](docs/api-hash-resolution.md) annotates recovered Win32 and POSIX hashes.
 - **Capabilities on the code.** capa rule matches, with ATT&CK ids, mapped onto the functions that triggered them.
 - **Code origin and libraries.** Offline fingerprint packs (`BXFAM002`/`BXFAM003`), FLIRT signatures and Function ID packs spot known malware families, name library functions and strings, and let you layer your own organization's packs locally. See [Code Origin](docs/cli.md#code-origin).
 - **Compare two binaries.** Which capabilities, functions and file contents changed, down to the instruction. See [comparing binaries](docs/comparison.md).

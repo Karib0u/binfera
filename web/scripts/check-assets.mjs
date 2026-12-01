@@ -12,8 +12,10 @@ const source = (await readFile(new URL("../src/engine/assets.ts", import.meta.ur
   .replace("import.meta.env.BASE_URL", '"/"');
 const compiled = stripTypes(source);
 const requested = [];
+let hashAsset = null;
 globalThis.fetch = async url => {
   requested.push(url);
+  if (url === "/sigs/api-hash-v1.pack") return hashAsset ? new Response(hashAsset) : new Response(null, { status: 404 });
   const bytes = url === "/engine.wasm" ? new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])
     : url === "/rules.json" ? new TextEncoder().encode("{}")
     : url.endsWith(".packz") ? gzipSync(new Uint8Array([4, 5, 6])) : new Uint8Array([1, 2, 3]);
@@ -45,4 +47,13 @@ const signature = Object.keys(capability)[0];
 new Uint8Array(capability[signature])[0] = 9;
 assert.equal(new Uint8Array(decompile[signature])[0], 1);
 assert.equal(new Uint8Array(pe.data("capa")[signature])[0], 1);
-console.log("Format-specific assets, download reuse and independent worker buffers: passed");
+assert.ok(!requested.includes("/sigs/api-hash-v1.pack"));
+const missing = await loadAssets(null, () => {}, false, null, false, true);
+assert.equal(missing.apiHashLoaded, false);
+assert.deepEqual(missing.data("decompile"), {});
+hashAsset = new TextEncoder().encode("APIHDB01fixture");
+const found = await loadAssets(null, () => {}, false, null, false, true);
+assert.equal(found.apiHashLoaded, true);
+assert.deepEqual(found.data("capa"), {});
+assert.deepEqual(new Uint8Array(found.data("decompile")["api-hash-v1.pack"]), hashAsset);
+console.log("Format-specific assets, lazy API hashes, download reuse and independent worker buffers: passed");

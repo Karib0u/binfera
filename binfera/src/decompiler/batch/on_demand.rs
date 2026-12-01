@@ -70,6 +70,10 @@ impl OnDemandDecompiler {
         &self.triage
     }
 
+    pub fn resolved_api_hashes(&self) -> &[crate::decompiler::ResolvedApiHash] {
+        self.session.resolved_api_hashes()
+    }
+
     pub fn arch(&self) -> &str {
         self.analysis.image.architecture.name()
     }

@@ -186,8 +186,8 @@ fn recovery_snapshot_preserves_native_outputs_and_diagnostics() -> anyhow::Resul
         assert!(error.to_string().contains("hash mismatch"));
 
         let mut snapshot = std::fs::read(&cache)?;
-        assert_eq!(&snapshot[..8], b"BNVR0003");
-        snapshot[7] = b'2';
+        assert_eq!(&snapshot[..8], b"BNVR0004");
+        snapshot[7] = b'3';
         std::fs::write(&cache, snapshot)?;
         let error = decompile_all_cached(bytes, &options, &cache, |_| {
             panic!("old snapshot version emitted output")
@@ -604,7 +604,9 @@ fn batch_names_call_arguments_and_their_registers() -> anyhow::Result<()> {
                     assert_eq!(argument.type_name, "UINT");
                     assert_eq!(argument.register_name.as_deref(), Some("ECX"));
                     assert_eq!(argument.stack, None);
-                    let json = serde_json::to_value(argument).expect("serializable");
+                    let json = serde_json::to_value(argument).map_err(|error| {
+                        binfera::decompiler::DecompileError::Output(error.to_string())
+                    })?;
                     assert_eq!(json["register"], "ECX");
                     assert!(json.get("stack").is_none());
                     seen = true;

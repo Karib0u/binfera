@@ -37,6 +37,8 @@ pub use batch::{
     prepare_decompile_all_with_signature_jobs, OnDemandDecompiler,
 };
 
+mod api_hashes;
+pub use api_hashes::ResolvedApiHash;
 mod code_pointer_slots;
 mod conventions;
 pub(crate) mod ctypes;
@@ -372,6 +374,8 @@ pub struct Decompilation {
     /// the CLI's `--decompile-all` is its only consumer.
     #[serde(skip)]
     pub line_addresses: Vec<Vec<u64>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub resolved_api_hashes: Vec<ResolvedApiHash>,
     /// Gaps only: each one is a reason for `incomplete`.
     pub warnings: Vec<String>,
     /// Informational: a call replaced by its modeled effect, inferred prototypes and
@@ -462,6 +466,7 @@ pub struct DecompilerSession {
     funclet_labels: BTreeMap<u64, (u64, String)>,
     /// Globals the program fills with `GetProcAddress` and a literal name, and the API each holds.
     resolved_imports: BTreeMap<u64, String>,
+    resolved_api_hashes: Vec<ResolvedApiHash>,
     initialization_ms: f64,
     limits: ResourceLimits,
     resource_retry: bool,
@@ -1669,19 +1674,19 @@ impl DecompilerSession {
                 apply_demangled(&mut native, *address, &prototype);
             }
         }
-        // APIs loaded with `GetProcAddress` into a global: type each global like the import it holds.
+        // Type a global carrying a dynamically resolved API like an ordinary import slot.
         let mut resolved = BTreeMap::new();
-        if convention.is_windows() {
-            for (&slot, name) in &facts.resolved_imports {
-                if in_code(slot) || image.section_containing(slot).is_none() {
-                    continue;
-                }
-                native
-                    .add_import(slot, &bounded_name(name, slot), false)
-                    .map_err(init)?;
-                native.apply_prototype(slot, name).map_err(init)?;
-                resolved.insert(slot, name.clone());
+        for (&slot, name) in &facts.resolved_imports {
+            if in_code(slot) || image.section_containing(slot).is_none() {
+                continue;
             }
+            native
+                .add_import(slot, &bounded_name(name, slot), false)
+                .map_err(init)?;
+            native.apply_prototype(slot, name).map_err(init)?;
+            resolved.insert(slot, name.clone());
+        }
+        if convention.is_windows() {
             // A global that only ever holds one of the program's own functions: a call through it
             // is a call to that function.
             for (&slot, &target) in &facts.code_pointer_slots {
@@ -1919,6 +1924,7 @@ impl DecompilerSession {
             local_labels: facts.local_labels.clone(),
             funclet_labels: facts.funclet_labels.clone(),
             resolved_imports: resolved,
+            resolved_api_hashes: facts.resolved_api_hashes.clone(),
             initialization_ms: started.elapsed().as_secs_f64() * 1000.0,
             limits: ResourceLimits::default(),
             resource_retry: false,
@@ -2284,6 +2290,20 @@ impl DecompilerSession {
         &self.resolved_imports
     }
 
+    pub fn resolved_api_hashes(&self) -> &[ResolvedApiHash] {
+        &self.resolved_api_hashes
+    }
+
+    fn api_hashes_for_function(&self, address: u64) -> &[ResolvedApiHash] {
+        let start = self
+            .resolved_api_hashes
+            .partition_point(|hit| hit.function < address);
+        let end = self
+            .resolved_api_hashes
+            .partition_point(|hit| hit.function <= address);
+        &self.resolved_api_hashes[start..end]
+    }
+
     /// A supplied symbol, export, signature or Go name, without decompiling the body.
     pub fn function_name(&self, address: u64) -> Option<String> {
         self.names.get(&address).cloned()
@@ -2459,12 +2479,15 @@ impl DecompilerSession {
             text.insert_str(0, &prefix);
             notes.push("MSVC exception tables are annotated; exceptional control flow is not reconstructed as C++ try/catch syntax.".into());
         }
+        let resolved_api_hashes = self.api_hashes_for_function(address);
+        let text = api_hashes::annotate(text, &mut line_addresses, resolved_api_hashes);
         Ok(Decompilation {
             address,
             name,
             calling_convention: self.convention,
             text,
             line_addresses,
+            resolved_api_hashes: resolved_api_hashes.to_vec(),
             warnings,
             notes,
             exception_handling: self.exceptions.for_function(address),
@@ -3768,10 +3791,9 @@ mod tests {
                     None,
                 ));
             }
-            let call = insns
-                .iter()
-                .position(|insn| insn.flow == Flow::Call)
-                .unwrap();
+            let Some(call) = insns.iter().position(|insn| insn.flow == Flow::Call) else {
+                return false;
+            };
             matching_stack_cleanup(&insns, call, &mut InstructionInfoFactory::new())
         }
         assert!(matches(&[0x50, 0xe8, 0, 0, 0, 0, 0x83, 0xc4, 4]));

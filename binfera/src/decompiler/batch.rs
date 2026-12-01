@@ -49,6 +49,8 @@ pub enum BatchEvent {
         /// each holds. A listing names them like imports.
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
         resolved: BTreeMap<u64, String>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        resolved_api_hashes: Vec<super::ResolvedApiHash>,
         #[serde(skip_serializing_if = "Option::is_none")]
         arch: Option<String>,
         warnings: Vec<String>,
@@ -90,6 +92,8 @@ pub struct BatchFunction {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     pub asm: Vec<InstructionRow>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub resolved_api_hashes: Vec<super::ResolvedApiHash>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cfg: Option<FunctionGraph>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -248,6 +252,7 @@ fn decompile_all_impl(
         functions: addresses.clone(),
         triage,
         resolved: session.resolved_imports().clone(),
+        resolved_api_hashes: session.resolved_api_hashes().to_vec(),
         arch: Some(arch_name.into()),
         warnings: session.warnings().to_vec(),
         packed: crate::packing::detect(&analysis.image, bytes),
@@ -449,6 +454,7 @@ fn function_record(
     let cfg = graph::function_graph(analysis, address, &asm);
     let calls = Some(graph::calls(&listing));
     let data_refs = Some(graph::data_references(references, &asm));
+    let resolved_api_hashes = session.api_hashes_for_function(address).to_vec();
     match decompiled {
         Ok(result) => BatchFunction {
             address: result.address,
@@ -461,6 +467,7 @@ fn function_record(
             ms: Some(result.timings.decompilation_ms),
             timings: Some(result.timings),
             asm,
+            resolved_api_hashes,
             cfg,
             calls,
             data_refs,
@@ -476,6 +483,7 @@ fn function_record(
             extra: None,
             name: session.function_name(address),
             asm,
+            resolved_api_hashes,
             cfg,
             calls,
             data_refs,

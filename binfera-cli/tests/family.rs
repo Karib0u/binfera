@@ -196,8 +196,11 @@ fn mcp_code_origin_with_and_without_an_installed_pack() {
     fs::create_dir(&cache).unwrap();
     let version =
         binfera::VERSION_STRING.replace(|c: char| !c.is_ascii_alphanumeric() && c != '.', "_");
-    let mut decompile =
-        fs::File::create(cache.join(format!("{}-{version}.decomp.jsonl", sketch.sha256))).unwrap();
+    let mut decompile = fs::File::create(cache.join(format!(
+        "{}-{version}-apihash1.core.decomp.jsonl",
+        sketch.sha256
+    )))
+    .unwrap();
     for f in [first, second, trusted, shared, unique] {
         let name = format!("FUN_{:x}", f.address);
         writeln!(
@@ -503,8 +506,11 @@ fn layered_bxfam003_packs_through_cli_and_mcp() {
     fs::create_dir(&cache).unwrap();
     let version =
         binfera::VERSION_STRING.replace(|c: char| !c.is_ascii_alphanumeric() && c != '.', "_");
-    let mut decompile =
-        fs::File::create(cache.join(format!("{}-{version}.decomp.jsonl", sketch.sha256))).unwrap();
+    let mut decompile = fs::File::create(cache.join(format!(
+        "{}-{version}-apihash1.core.decomp.jsonl",
+        sketch.sha256
+    )))
+    .unwrap();
     for f in [first, second, trusted] {
         let name = format!("FUN_{:x}", f.address);
         writeln!(

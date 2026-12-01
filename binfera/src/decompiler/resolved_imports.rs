@@ -92,7 +92,9 @@ pub(super) fn find(analysis: &Analysis, thunks: &BTreeMap<u64, String>) -> BTree
                         pushes.len().checked_sub(2).and_then(|i| pushes[i])
                     };
                     if let Some(name) = name.and_then(name_at) {
-                        if let Some(slot) = result_store(&insns[index + 1..], wide) {
+                        if let Some(slot) =
+                            result_store(&insns[index + 1..], wide, insn.next_address)
+                        {
                             found.entry(slot).or_default().insert(name);
                         }
                     }
@@ -172,9 +174,17 @@ pub(super) fn find(analysis: &Analysis, thunks: &BTreeMap<u64, String>) -> BTree
 
 /// The fixed address the result of a call is stored to (`mov ds:[slot], eax`), if it is stored
 /// before the result register is overwritten or control leaves the straight line.
-fn result_store(after: &[&DecodedInstruction], wide: bool) -> Option<u64> {
+pub(super) fn result_store(
+    after: &[&DecodedInstruction],
+    wide: bool,
+    mut next: u64,
+) -> Option<u64> {
     let result = if wide { Register::RAX } else { Register::EAX };
     for insn in after.iter().take(STORE_WINDOW) {
+        if insn.address != next {
+            return None;
+        }
+        next = insn.next_address;
         let op = insn.x86_instruction();
         if matches!(
             insn.flow,
