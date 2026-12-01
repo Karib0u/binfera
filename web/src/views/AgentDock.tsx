@@ -105,7 +105,7 @@ export default function AgentDock({ context, notes, tick, symbols, onBusy, onOpe
   const busyRef = useRef(false);
   const queueRef = useRef<string[]>([]);
   const stopped = useRef(false);
-  const end = useRef<HTMLDivElement>(null);
+  const transcript = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const sendRef = useRef<(m: string, shown?: string) => void>(() => {});
 
@@ -114,7 +114,10 @@ export default function AgentDock({ context, notes, tick, symbols, onBusy, onOpe
 
   useEffect(() => { agent?.detect().then(setAgents).catch(() => setAgents([])); }, []);
   useEffect(() => { project?.path(context.sha).then(setPath).catch(() => setPath(null)); }, [context.sha]);
-  useEffect(() => { end.current?.scrollIntoView({ block: "end" }); }, [items, tab, showHistory]);
+  useEffect(() => {
+    const log = transcript.current;
+    if (log && tab === "chat" && !showHistory) log.scrollTop = log.scrollHeight;
+  }, [items, tab, showHistory]);
   // The top bar shows a dot while a turn runs, also when this panel is hidden.
   useEffect(() => { onBusy(busy); return () => onBusy(false); }, [busy]); // eslint-disable-line react-hooks/exhaustive-deps
   // One second clock for "Working · 12s" while a turn runs.
@@ -239,7 +242,7 @@ export default function AgentDock({ context, notes, tick, symbols, onBusy, onOpe
       </header>
 
       <div className="ag-body" hidden={tab !== "chat"}>
-        <div className="ag-scroll" role="log" aria-live="polite">
+        <div ref={transcript} className="ag-scroll" role="log" aria-live="polite">
           {showHistory ? (
             <div className="ag-history">
               <h4>Conversations about this file</h4>
@@ -297,7 +300,6 @@ export default function AgentDock({ context, notes, tick, symbols, onBusy, onOpe
                 })}
               </ul>
               {busy && <p className="ag-working" aria-hidden><i />Working · {secs}s{calls > 0 && ` · ${calls} tool ${calls === 1 ? "call" : "calls"}`}<kbd>Esc</kbd> to stop</p>}
-              <div ref={end} />
             </>
           )}
         </div>

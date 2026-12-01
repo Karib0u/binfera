@@ -189,6 +189,7 @@ button.pv:disabled { cursor: progress; opacity: .7; }
 
 /* workspace */
 .app { height: 100%; display: flex; flex-direction: column; }
+.app:not(.mobile) { position: relative; overflow: clip; }
 .shellcode-notice { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 8px 16px; border-bottom: 1px solid var(--line); background: var(--panel); font-size: 12px; }
 .shellcode-notice label { display: flex; align-items: center; gap: 6px; }
 .shellcode-notice select { padding: 4px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); color: var(--text); font: inherit; }

@@ -134,6 +134,14 @@ try {
   await page.setViewportSize({ width: 1440, height: 800 });
   await page.waitForFunction(() => document.querySelector(".agent-dock").getBoundingClientRect().width === 640);
   assert.equal(await dock.evaluate((el) => getComputedStyle(el).position), "relative");
+  // An overflowing workspace overlay must not give the document a second scrollbar.
+  const overflow = await page.addStyleTag({ content: '.app::after { content: ""; position: absolute; top: 100%; height: 256px; width: 1px; }' });
+  const footer = await page.evaluate(() => {
+    window.scrollTo(0, document.documentElement.scrollHeight);
+    return { top: window.scrollY, bottom: document.querySelector(".statusbar").getBoundingClientRect().bottom };
+  });
+  assert.deepEqual(footer, { top: 0, bottom: 800 }, "the status bar stays at the bottom of the window");
+  await overflow.evaluate((el) => el.remove());
   await page.setViewportSize({ width: 1152, height: 800 });
   const divider = dock.getByRole("separator", { name: "Resize the agent panel" });
   await page.waitForFunction(() => document.querySelector(".agent-dock").getBoundingClientRect().width === 520);
