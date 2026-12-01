@@ -1,11 +1,11 @@
 import { useRef, useState } from "react";
 import { getFamilyPackName } from "../engine/assets";
 import {
-  ABSTENTION_LABEL,
   describeMatchKinds,
   EVIDENCE_BASIS_LABEL,
   matchStrength,
   STRENGTH_LABEL,
+  verdictStrength,
   type FunctionOrigin,
   type FunctionOriginKind,
 } from "../familyOrigin";
@@ -26,8 +26,9 @@ export function activePacks(a: Analysis): FamilyPackInfo[] {
 export const canManagePacks = (a: Analysis) => !!(a.pickFamilyPack || a.runFamilyPack || a.addFamilyOverlay);
 
 /**
- * Shows the calibrated decision in the file header and opens its available evidence.
- * Older packs still show their top code match.
+ * Shown in the file header only when a family matched: the one Code origin result that deserves
+ * the top of the page. One tappable row, like the header's other summaries; it opens the evidence.
+ * An abstention is not a result, so it stays a quiet row in First look with everything else.
  */
 export function OriginBanner({ a, onFilterOrigin, onStrings }: {
   a: Analysis;
@@ -37,21 +38,11 @@ export function OriginBanner({ a, onFilterOrigin, onStrings }: {
   const report = a.family;
   if (a.shellcode || !report) return null;
   const verdict = report.verdict;
-  if (verdict?.status === "abstained") {
-    return (
-      <div className="origin-banner ob-fused">
-        <i className="ob-dot" aria-hidden />
-        <span className="ob-text">
-          <span className="ob-title">Family attribution abstained</span>
-          <span className="ob-sub">{ABSTENTION_LABEL[verdict.reason]}</span>
-        </span>
-      </div>
-    );
-  }
+  if (verdict?.status === "abstained") return null;
   if (verdict?.status === "matched") {
+    const strength = verdictStrength(verdict.confidence);
     const basis = EVIDENCE_BASIS_LABEL[verdict.evidence_basis];
-    const confidence = `${(verdict.confidence * 100).toFixed(1)}% confidence`;
-    const why = verdict.reasons.join(" · ");
+    const confidence = `${Math.round(verdict.confidence * 100)}% confidence`;
     const code = report.families.some((f) => f.family === verdict.family);
     const strings = report.strings?.families.find((f) => f.family === verdict.family);
     const action = code
@@ -59,19 +50,22 @@ export function OriginBanner({ a, onFilterOrigin, onStrings }: {
       : strings && onStrings
         ? { label: "Show matching strings", open: () => onStrings(strings.exclusive_strings > 0 ? "malware" : "shared", verdict.family) }
         : undefined;
+    // The reasons are the model's own sentences: the tooltip holds them, the line stays one line.
+    const detail = [`${STRENGTH_LABEL[strength]}: ${verdict.family}`, `${basis} · ${confidence}`, ...verdict.reasons, action?.label].filter(Boolean).join("\n");
     const content = (
       <>
         <i className="ob-dot" aria-hidden />
         <span className="ob-text">
-          <span className="ob-title"><code>{verdict.family}</code><em>{basis}</em></span>
-          <span className="ob-sub">{confidence}{why && ` · ${why}`}</span>
+          <span className="ob-title"><code>{verdict.family}</code><em>{STRENGTH_LABEL[strength]}</em></span>
+          <span className="ob-sub">{basis} · {confidence}</span>
         </span>
       </>
     );
-    if (!action) return <div className="origin-banner ob-fused">{content}</div>;
+    const className = "origin-banner ob-" + strength;
+    if (!action) return <div className={className} title={detail}>{content}</div>;
     return (
-      <button type="button" className="origin-banner ob-fused" onClick={action.open}
-        aria-label={`${verdict.family}. ${basis}. ${confidence}. ${why}. ${action.label}`}>
+      <button type="button" className={className} onClick={action.open} title={detail}
+        aria-label={`${STRENGTH_LABEL[strength]}: ${verdict.family}, ${basis.toLowerCase()}, ${confidence}. ${action.label}`}>
         {content}
         <span className="ob-chev" aria-hidden><span className="ob-cta">{action.label}</span>›</span>
       </button>

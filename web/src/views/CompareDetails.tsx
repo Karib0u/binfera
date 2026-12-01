@@ -22,8 +22,8 @@ function Versus({ d }: { d: DiffDocument }) {
     { label: "Instructions", a: a.instructions.toLocaleString(), b: b.instructions.toLocaleString(), same: a.instructions === b.instructions },
   ];
   if (a.packing || b.packing || a.packed || b.packed) {
-    const left = a.packing ? packingLabel(a.packing) : a.packed ? "Packed" : "No packing indicators";
-    const right = b.packing ? packingLabel(b.packing) : b.packed ? "Packed" : "No packing indicators";
+    const left = a.packing ? packingLabel(a.packing) : a.packed ? "Looks packed" : "No signs";
+    const right = b.packing ? packingLabel(b.packing) : b.packed ? "Looks packed" : "No signs";
     rows.push({ label: "Packing", a: left, b: right, same: left === right });
   }
   const imphash = d.file_delta.imphash;

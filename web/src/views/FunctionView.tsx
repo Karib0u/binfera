@@ -12,7 +12,7 @@ import { cachedFunctionArrows } from "../BranchArrows";
 import { applyNames, Code, importKey } from "../highlight";
 import { fileHandleOrigins } from "../fileHandleOrigins";
 import { resolvedSlots } from "../resolved";
-import { ResolvedApiHashes } from "./ResolvedApiHashes";
+import { ResolvedApiRail } from "./ResolvedApiHashes";
 import MoreMenu, { type MenuItem } from "../MoreMenu";
 import { panesOf, VIEW_NAMES, type CodeView, type Layout } from "../workspace/location";
 import { revealIn, Splitter, useMedia, useStored } from "../workspace/panels";
@@ -353,7 +353,6 @@ export function FunctionView({ a, address, rules, origin, resolve, onGoto, calle
     <>
               {!f && <div className="notice"><span className="spin" /> Decompiling…</div>}
               <DecompileNotice key={address} a={a} address={address} />
-              <ResolvedApiHashes compact hits={f?.resolved_api_hashes} onGoto={(at) => { focusInstruction(at); onCursor(at); }} />
               {f?.text && (
                 <>
                   {!mobile && <div className="c-tools"><button onClick={copy} title="Copy the decompiled C, with your names">{copied ? "Copied" : "Copy C"}</button><button aria-pressed={wrap} onClick={() => setWrap((w) => !w)} title="Wrap long lines">Wrap</button></div>}
@@ -381,9 +380,11 @@ export function FunctionView({ a, address, rules, origin, resolve, onGoto, calle
   const graphContent = hasAsm
     ? <GraphView recovered={f?.cfg} rows={f!.asm!} arch={a.arch} self={address} name={fnLabel(address, f?.name)} rules={rules} resolve={resolve} onGoto={onGoto} strAt={strAt} textAt={textAt} label={(ad) => fnLabel(ad, a.functions.get(ad)?.name)} cursor={cursor} onCursor={onCursor} marked={hlAddrs} slot={slot} onImport={onImport} isData={isData} onData={onData} onCode={onCode} argNotes={argNotes} />
     : <p className="fine">{f ? "No instruction listing." : "Waiting for analysis…"}</p>;
+  const hashRail = <ResolvedApiRail hits={f?.resolved_api_hashes} onGoto={(at) => { if (mobile) showMobileAsm(at); else { focusInstruction(at); onCursor(at); } }} />;
   const refsContent = (
     <>
           <XrefGroup title="Calls" items={xrefsReady ? callees ?? [] : undefined} a={a} onGoto={onGoto} pending={!xrefsReady} />
+          {hashRail}
           <XrefGroup title="Called by" items={xrefsReady ? callers ?? [] : undefined} a={a} onGoto={onGoto} pending={!xrefsReady} />
           <section className="rail-sec">
             <h3>Strings {xrefsReady && <small>{strings.length}</small>}</h3>
@@ -478,6 +479,7 @@ export function FunctionView({ a, address, rules, origin, resolve, onGoto, calle
           : <CallTree key={rel + address} root={address} dir={rel} edges={(ad) => ad === address ? (rel === "callees" ? callees : callers) : (rel === "callees" ? calleesOf : callersOf)?.(ad)}
               apis={rel === "callees" ? apisOf : undefined} onApi={onImport}
               label={fnName} caps={capsOf} onOpen={(ad) => { setMTab("c"); onGoto(ad); }} />)}
+        {rel === "callees" && f?.resolved_api_hashes?.length ? <div className="rail m-refs">{hashRail}</div> : null}
         {rel === "strings" && (!xrefsReady ? <p className="ct-empty">Computed when decompilation finishes.</p>
           : strings.length === 0 ? <p className="ct-empty">This function references no strings.</p>
           : <div className="m-strs">{strings.map((x) => (

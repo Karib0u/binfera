@@ -52,7 +52,7 @@ export default function ImportsView({ a, refs, label, onFn, onAddr, onBytes, onS
       <div className="tools flat">
         <input placeholder="Search imports and exports" value={query} onChange={(e) => { setQuery(e.target.value); setLimit(PAGE); }} />
       </div>
-      <ResolvedApiHashes hits={hashes} onGoto={onAddr} onBytes={onBytes} />
+      <ResolvedApiHashes hits={hashes} mobile={mobile} onGoto={onAddr} onBytes={onBytes} />
       {exports.length > 0 && (
         <section>
           <h2>Exports <small>{exports.length}</small></h2>

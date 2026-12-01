@@ -69,6 +69,10 @@ export function formatMatchKind(kind: FamilyMatchKind): string {
 
 export type MatchStrength = "strong" | "likely" | "weak";
 
+/** The calibrated verdict in the same words as a code match, so the header reads the same either way. */
+export const verdictStrength = (confidence: number): MatchStrength =>
+  confidence >= 0.9 ? "strong" : confidence >= 0.7 ? "likely" : "weak";
+
 /**
  * Summarizes the strength of the code attribution from exclusivity, coverage and exact matches.
  */
