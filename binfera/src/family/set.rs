@@ -97,9 +97,9 @@ impl FamilyPackSet {
         self.match_sample(sketch, None, config)
     }
 
-    /// Matches code, then classifies `strings` (from
-    /// [`extract_origin_strings`](super::extract_origin_strings)) as separate supporting evidence.
-    /// The code attribution is identical with or without strings.
+    /// Matches code and classifies `strings` (from
+    /// [`extract_origin_strings`](super::extract_origin_strings)). With both evidence channels
+    /// available, also returns a calibrated family verdict alongside the attribution.
     pub fn match_sample(
         &self,
         sketch: &SampleSketch,

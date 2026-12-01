@@ -40,6 +40,7 @@ const v2 = await match(["demo-v2.bxfam"]);
 assert.equal(v2.families[0]?.family, "win.synthetic");
 assert.equal(v2.strings, undefined);
 assert.equal(v2.trusted_symbols, undefined);
+assert.equal(v2.verdict, undefined);
 console.log("BXFAM002 pack through WASM: passed");
 
 // BXFAM003 base: code names the family and strings corroborate it.
@@ -50,14 +51,21 @@ assert.equal(base.strings.malware_strings, 3);
 assert.equal(base.strings.trusted_strings, 1);
 assert.equal(base.strings.families[0].corroborates_code, true);
 assert.equal(base.strings.string_only_hint, undefined);
+assert.equal(base.verdict?.status, "matched");
+assert.equal(base.verdict?.family, "win.synthetic");
+assert.equal(base.verdict?.evidence_basis, "code_and_strings");
+assert.ok(base.verdict.confidence >= 0.5246 && base.verdict.confidence <= 1);
+assert.ok(base.verdict.reasons.length >= 2 && base.verdict.reasons.length <= 3);
 assert.ok(base.strings.entries.some((e) => e.kind === "malware" && e.value === "binfera-demo-report.txt"));
 console.log("BXFAM003 base pack through WASM: passed");
 
-// Overlay: the organization trusts one family function, so code abstains; strings give only a
-// labeled hint, and Trusted functions carry the overlay's symbols.
+// Overlay: the organization trusts one family function, so code attribution abstains.
+// Trusted functions carry the overlay's symbols.
 const layered = await match(["demo-base.bxfam", "demo-org-trusted.bxfam"]);
 assert.deepEqual(layered.families, []);
 assert.equal(layered.strings.string_only_hint?.family, "win.synthetic");
+assert.equal(layered.verdict?.family, "win.synthetic");
+assert.equal(layered.verdict?.evidence_basis, "code_and_strings");
 const symbols = Object.fromEntries(layered.trusted_symbols.map((s) => [s.trusted_symbol, s]));
 assert.equal(symbols.EVP_DecryptUpdate?.address, 0x1400011c0);
 assert.equal(symbols.EVP_DecryptUpdate?.source, "openssl");

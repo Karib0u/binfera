@@ -723,6 +723,7 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
       format: a.capa?.format ?? image?.format, os: a.capa?.os, arch: a.capa?.arch ?? a.arch ?? undefined,
       toolchains: image ? guessToolchains(a, image) : [],
       codeOrigin: a.family ? {
+        verdict: a.family.verdict,
         breakdown: a.family.breakdown,
         families: a.family.families.map((f) => ({ family: f.family, score: f.score, exclusive: f.exclusive_functions, coverage: f.coverage })),
         trustedSources: a.family.trusted_sources.map((s) => ({ source: s.source, functions: s.functions })),
@@ -991,7 +992,7 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
     <div className="ov-container">
       <div className="ov">
         <Glance a={a} functions={total} caps={totalCaps} indicators={indicators.length} onCode={openCode} onData={(k) => (k === "hex" ? showSections() : setSel(k))} onIndicators={() => { setStrQuery(""); setStrIndicators(true); setSel("strings"); }}>
-          <OriginBanner a={a} onFilterOrigin={filterByOrigin} />
+          <OriginBanner a={a} onFilterOrigin={filterByOrigin} onStrings={showStringsByOrigin} />
         </Glance>
         {image && <div className="ov-wide">
           <FirstLook a={a} image={image} indicators={indicators} caps={totalCaps} onPick={pickSection} onFile={() => setSel("file")} onIndicators={() => { setStrQuery(""); setStrIndicators(true); setSel("strings"); }} onCaps={() => document.querySelector(".ov .caps")?.scrollIntoView({ behavior: "smooth", block: "start" })} onOrigin={filterByOrigin} onStrings={showStringsByOrigin} onPacks={canManagePacks(a) ? () => setPacksOpen(true) : undefined} />

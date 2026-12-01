@@ -2,10 +2,10 @@
 //! Every pack here is synthetic and built in memory.
 
 use binfera::family::{
-    extract_origin_strings, normalize_origin_string, origin_string_hash, FamilyMeta, FamilyPack,
-    FamilyPackSet, FunctionEntry, HashRecord, MalwareStringRecord, MatchConfig, MatchReport,
-    OriginString, PackHeader, SampleSketch, StringEncoding, StringOriginKind, TrustedRecord,
-    TrustedSymbol,
+    extract_origin_strings, normalize_origin_string, origin_string_hash, AbstentionReason,
+    EvidenceBasis, FamilyMeta, FamilyPack, FamilyPackSet, FamilyVerdict, FunctionEntry, HashRecord,
+    MalwareStringRecord, MatchConfig, MatchReport, OriginString, PackHeader, SampleSketch,
+    StringEncoding, StringOriginKind, TrustedRecord, TrustedSymbol,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -122,8 +122,9 @@ fn single(pack: FamilyPack) -> FamilyPackSet {
     set
 }
 
-fn without_strings(mut report: MatchReport) -> MatchReport {
+fn code_attribution(mut report: MatchReport) -> MatchReport {
     report.strings = None;
+    report.verdict = None;
     report
 }
 
@@ -225,6 +226,7 @@ fn bxfam002_stays_bxfam002_and_reports_no_v3_data() -> TestResult {
     let report = set.match_sample(&query, Some(&strings), &MatchConfig::default());
     // No string section: strings are unavailable rather than all "unique".
     assert!(report.strings.is_none());
+    assert!(report.verdict.is_none());
     assert!(report.trusted_symbols.is_empty());
     assert_eq!(report.families[0].family, "win.evil");
     assert_eq!(
@@ -234,6 +236,7 @@ fn bxfam002_stays_bxfam002_and_reports_no_v3_data() -> TestResult {
     // FamilyPack::match_sketch keeps the BXFAM002 report shape.
     let plain = serde_json::to_value(loaded.match_sketch(&query, &MatchConfig::default()))?;
     assert!(plain.get("strings").is_none() && plain.get("trusted_symbols").is_none());
+    assert!(plain.get("verdict").is_none());
     assert!(plain["families"][0]["functions"][0]
         .get("pack_name")
         .is_none());
@@ -341,7 +344,7 @@ fn strings_classify_four_ways_without_touching_code_attribution() -> TestResult 
     let config = MatchConfig::default();
     let with = set.match_sample(&query, Some(&strings), &config);
     let without = set.match_sketch(&query, &config);
-    assert_eq!(without_strings(with.clone()), without);
+    assert_eq!(code_attribution(with.clone()), without);
 
     let s = with.strings.ok_or("missing string report")?;
     assert_eq!(
@@ -375,7 +378,7 @@ fn strings_classify_four_ways_without_touching_code_attribution() -> TestResult 
 }
 
 #[test]
-fn string_hits_never_turn_an_abstention_into_a_verdict() -> TestResult {
+fn strings_can_rescue_a_family_without_changing_code_attribution() -> TestResult {
     let set = single(base_v3()?);
     // Only one malware function: below every code threshold.
     let query = sketch(vec![
@@ -390,7 +393,7 @@ fn string_hits_never_turn_an_abstention_into_a_verdict() -> TestResult {
     assert_eq!(report.family_matched_functions, 0);
     assert_eq!(report.breakdown.malware_pct, 0.0);
     assert_eq!(
-        without_strings(report.clone()),
+        code_attribution(report.clone()),
         set.match_sketch(&query, &config)
     );
     let hint = report
@@ -402,6 +405,11 @@ fn string_hits_never_turn_an_abstention_into_a_verdict() -> TestResult {
         (hint.family.as_str(), hint.exclusive_strings),
         ("win.evil", 4)
     );
+    assert!(matches!(
+        report.verdict,
+        Some(FamilyVerdict::Matched { ref family, evidence_basis: EvidenceBasis::CodeAndStrings, .. })
+            if family == "win.evil"
+    ));
 
     // Two exclusive strings are not enough for a hint.
     let few: Vec<OriginString> = sample_strings()?.into_iter().skip(2).collect();
@@ -428,9 +436,10 @@ fn tied_string_families_give_no_hint() -> TestResult {
         vec![],
         vec![],
         vec![],
-        vec![],
+        exclusive_shapes(0, &MALWARE_SHAPES),
         vec![],
     )
+    .with_trusted_strings(hashes(&[TRUSTED_STRING])?)
     .with_malware_strings(records)?;
     let mut strings = sample_strings()?;
     for i in 0..4 {
@@ -446,6 +455,65 @@ fn tied_string_families_give_no_hint() -> TestResult {
         (4, 4)
     );
     assert!(s.string_only_hint.is_none());
+    assert_eq!(
+        report.verdict,
+        Some(FamilyVerdict::Abstained {
+            reason: AbstentionReason::AmbiguousTie
+        }),
+    );
+    Ok(())
+}
+
+#[test]
+fn fused_verdict_reports_candidate_evidence_and_confidence() -> TestResult {
+    let set = single(base_v3()?);
+    let code = sketch(
+        MALWARE_SHAPES
+            .iter()
+            .map(|&shape| function(shape, shape))
+            .collect(),
+    );
+    let no_code = sketch(Vec::new());
+    let strings = sample_strings()?;
+    let config = MatchConfig::default();
+    for (query, strings, evidence_basis) in [
+        (&code, strings.as_slice(), EvidenceBasis::CodeAndStrings),
+        (&code, &[][..], EvidenceBasis::CodeOnly),
+        (&no_code, strings.as_slice(), EvidenceBasis::StringsOnly),
+    ] {
+        let report = set.match_sample(query, Some(strings), &config);
+        let Some(FamilyVerdict::Matched {
+            family,
+            confidence,
+            evidence_basis: basis,
+            reasons,
+        }) = &report.verdict
+        else {
+            panic!(
+                "expected {evidence_basis:?} match, got {:?}",
+                report.verdict
+            );
+        };
+        assert_eq!(family, "win.evil");
+        assert_eq!(*basis, evidence_basis);
+        assert!((0.5246..=1.0).contains(confidence));
+        assert!((2..=3).contains(&reasons.len()));
+        if evidence_basis == EvidenceBasis::StringsOnly {
+            assert!(reasons.iter().any(|reason| reason == "4 exclusive strings"));
+        }
+        assert_eq!(code_attribution(report), set.match_sketch(query, &config));
+    }
+
+    let config_with_no_code_rows = MatchConfig {
+        max_families: 0,
+        ..config.clone()
+    };
+    let filtered = set.match_sample(&code, Some(&strings), &config_with_no_code_rows);
+    assert!(filtered.families.is_empty());
+    assert_eq!(
+        filtered.verdict,
+        set.match_sample(&code, Some(&strings), &config).verdict
+    );
     Ok(())
 }
 
@@ -492,6 +560,13 @@ fn overlay_trust_silences_base_malware_matches() -> TestResult {
     ])?
     .with_trusted_strings(hashes(&EVIL_STRINGS[..1])?);
     let overlay = FamilyPack::from_bytes(&overlay.to_bytes()?)?;
+    let standalone = single(overlay.clone()).match_sample(&query, Some(&strings), &config);
+    assert!(standalone.verdict.is_none());
+    assert!(standalone.families.is_empty());
+    assert!(standalone
+        .strings
+        .as_ref()
+        .is_some_and(|s| s.malware_strings == 0));
     let base = FamilyPack::from_bytes(&base_v3()?.to_bytes()?)?;
 
     let base_only = single(base.clone()).match_sample(&query, Some(&strings), &config);
@@ -608,6 +683,6 @@ fn live_bxfam002_pack_smoke() -> TestResult {
     let config = MatchConfig::default();
     let report = set.match_sample(&query, Some(&strings), &config);
     assert_eq!(report.strings.is_some(), set.has_string_data());
-    assert_eq!(without_strings(report), set.match_sketch(&query, &config));
+    assert_eq!(code_attribution(report), set.match_sketch(&query, &config));
     Ok(())
 }

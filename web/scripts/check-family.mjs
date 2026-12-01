@@ -187,7 +187,9 @@ assert.equal(latest.familyError, null);
 console.log("Overlay packs add, refuse and remove: passed");
 
 // 4. Report Markdown/HTML includes Code origin cleanly and escapes family names
-const { reportMarkdown, reportHtml } = await import(moduleUrl(await compile("../src/report.ts")));
+const familyOriginModule = moduleUrl(await compile("../src/familyOrigin.ts"));
+const reportModule = (await compile("../src/report.ts")).replace('"./familyOrigin"', JSON.stringify(familyOriginModule));
+const { reportMarkdown, reportHtml } = await import(moduleUrl(reportModule));
 const reportInput = {
   fileName: "sample.exe",
   size: 4096,
@@ -221,10 +223,22 @@ const v3Md = reportMarkdown({
   },
 });
 assert.ok(v3Md.includes("0x1000 EVP\\_DecryptUpdate (OpenSSL)"), "Markdown escapes the underscore");
-assert.ok(v3Md.includes("String reuse (supporting evidence, not part of the verdict): 10 strings, 30.0% malware family"));
+assert.ok(v3Md.includes("String reuse: 10 strings, 30.0% malware family"));
 assert.ok(v3Md.includes("LummaC2 Build (win.lumma)"));
-assert.ok(v3Md.includes("Low-confidence string-only hint: win.lumma"));
+assert.ok(v3Md.includes("String-only hint: win.lumma"));
 assert.ok(v3Md.includes("Packs (base first): Starter pack (BXFAM002), my-org-trusted.bxfam (BXFAM003)"));
+const fusedMd = reportMarkdown({
+  ...reportInput,
+  codeOrigin: {
+    ...reportInput.codeOrigin,
+    verdict: {
+      status: "matched", family: "win.lumma", confidence: 0.81,
+      evidence_basis: "strings_only", reasons: ["4 exclusive strings"],
+    },
+  },
+});
+assert.ok(fusedMd.includes("Family verdict: win.lumma · Strings only · 81.0% confidence"));
+assert.ok(fusedMd.includes("4 exclusive strings"));
 console.log("Code origin report export: passed");
 
 // 5. Match strength rests on exclusive functions, coverage and exactness, not the raw score

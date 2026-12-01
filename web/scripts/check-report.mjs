@@ -4,8 +4,10 @@ import { readFile } from "node:fs/promises";
 import { stripTypes } from "./strip-types.mjs";
 
 const source = await readFile(new URL("../src/report.ts", import.meta.url), "utf8");
-const js = stripTypes(source);
-const { csv, reportHtml, reportMarkdown } = await import(`data:text/javascript;base64,${Buffer.from(js).toString("base64")}`);
+const moduleUrl = (js) => `data:text/javascript;base64,${Buffer.from(js).toString("base64")}`;
+const familyOrigin = await readFile(new URL("../src/familyOrigin.ts", import.meta.url), "utf8");
+const js = stripTypes(source).replace('"./familyOrigin"', JSON.stringify(moduleUrl(stripTypes(familyOrigin))));
+const { csv, reportHtml, reportMarkdown } = await import(moduleUrl(js));
 
 const input = {
   fileName: "evil<script>.exe", size: 8192, sha256: "ab".repeat(32), format: "pe", os: "windows", arch: "amd64",

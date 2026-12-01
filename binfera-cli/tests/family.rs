@@ -449,8 +449,11 @@ fn layered_bxfam003_packs_through_cli_and_mcp() {
     assert_eq!(report["strings"]["trusted_strings"], 1);
     assert_eq!(report["strings"]["families"][0]["corroborates_code"], true);
     assert!(report["strings"].get("string_only_hint").is_none());
+    assert_eq!(report["verdict"]["status"], "matched");
+    assert_eq!(report["verdict"]["family"], "synthetic-family");
+    assert_eq!(report["verdict"]["evidence_basis"], "code_and_strings");
 
-    // With the overlay, code abstains; strings give only a labeled hint.
+    // With the overlay, the remaining code is below the attribution threshold.
     let report = info(
         cli(dir.path())
             .args(["family", "match", "--json", "--pack"])
@@ -460,6 +463,11 @@ fn layered_bxfam003_packs_through_cli_and_mcp() {
             .arg(&path),
     );
     assert_eq!(report["families"], json!([]));
+    assert_eq!(report["verdict"]["status"], "matched");
+    assert_eq!(report["verdict"]["evidence_basis"], "code_and_strings");
+    let verdict = &report["verdict"];
+    assert!(verdict["confidence"].as_f64().unwrap() >= 0.5246);
+    assert!((2..=3).contains(&verdict["reasons"].as_array().unwrap().len()));
     assert_eq!(report["family_matched_functions"], 0);
     assert_eq!(
         report["strings"]["string_only_hint"],
@@ -482,6 +490,8 @@ fn layered_bxfam003_packs_through_cli_and_mcp() {
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{text}");
     assert!(text.contains("no family match above threshold"), "{text}");
+    assert!(text.contains("family verdict: synthetic-family"), "{text}");
+    assert!(text.contains("confidence, Code + strings"), "{text}");
     assert!(
         text.contains("string-only hint (not a verdict): synthetic-family"),
         "{text}"
@@ -515,6 +525,7 @@ fn layered_bxfam003_packs_through_cli_and_mcp() {
     let origin = mcp.call("get_code_origin", json!({"project_id":project_id}));
     assert_eq!(origin["status"], "ready", "{origin:#}");
     assert_eq!(origin["families"], json!([]));
+    assert_eq!(&origin["verdict"], verdict);
     assert_eq!(origin["pack"]["format"], "BXFAM003");
     assert_eq!(origin["pack"]["overlays"][0]["name"], "org.bxfam");
     assert_eq!(origin["trusted_symbol_count"], 1);
@@ -524,6 +535,7 @@ fn layered_bxfam003_packs_through_cli_and_mcp() {
     assert_eq!(strings["string_only_hint"]["family"], "synthetic-family");
     assert_eq!(strings["string_only_hint"]["label"], "string_only_hint");
     let summary = mcp.call("get_overview", json!({"project_id":project_id}));
+    assert_eq!(&summary["code_origin"]["verdict"], verdict);
     assert_eq!(
         summary["code_origin"]["string_origin"]["string_only_hint"]["family"],
         "synthetic-family"

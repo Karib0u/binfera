@@ -90,6 +90,8 @@ For native binaries, `list_functions` and `get_function` work while the backgrou
 
 The server uses the [default Code Origin packs](cli.md#code-origin), including layered packs from `BINFERA_FAMILY_PACKS`, and caches matches per binary and pack set. With a pack installed, `list_functions` and `get_function` include attribution for fingerprinted functions. The `undocumented` filter excludes trusted code from the pack along with library and symbol-named functions.
 
+With compatible packs, `get_code_origin` and the Code Origin section of `get_overview` include the calibrated `verdict`. A match reports its family, confidence, evidence basis and reasons. An abstention reports its reason. The family code matches and string origin fields describe the underlying attribution.
+
 With a `BXFAM003` pack, an unnamed Trusted function shows the pack's trusted symbol as its name, marked `name_source: "pack_trusted"`. `get_code_origin` adds a `string_origin` summary, and `search_symbols` accepts `string_origin` and `hide_trusted` to filter strings. String Reuse never changes the code families or their confidence.
 
 ## Your edits come first

@@ -4,15 +4,15 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use binfera::family::{
-    extract_origin_strings, sketch_bytes, FamilyPack, FamilyPackSet, MatchConfig, PackHeader,
-    LSH_BANDS, LSH_SLOTS_PER_BAND,
+    extract_origin_strings, sketch_bytes, FamilyPack, FamilyPackSet, FamilyVerdict, MatchConfig,
+    PackHeader, LSH_BANDS, LSH_SLOTS_PER_BAND,
 };
 
 use crate::{CliError, E_CORRUPT_FILE, E_MISSING_FILE};
 
 #[derive(clap::Subcommand)]
 pub(crate) enum FamilyCommand {
-    /// Match a binary against one or more `.bxfam` packs and print its Trusted / Malware / Shared / Unique breakdown.
+    /// Match a binary against `.bxfam` packs for its code breakdown and family verdict.
     Match {
         /// Path to a `.bxfam` pack. Repeat to layer packs, base first: a function or string
         /// Trusted by any pack is Trusted, and later packs take precedence for Trusted names.
@@ -222,6 +222,25 @@ fn run_match(
             report.breakdown.unique_pct,
             report.unique_functions,
         );
+        match &report.verdict {
+            Some(FamilyVerdict::Matched {
+                family,
+                confidence,
+                evidence_basis,
+                reasons,
+            }) => {
+                println!(
+                    "  family verdict: {family} ({:.1}% confidence, {})",
+                    confidence * 100.0,
+                    evidence_basis.label(),
+                );
+                println!("    evidence: {}", reasons.join(" · "));
+            }
+            Some(FamilyVerdict::Abstained { reason }) => {
+                println!("  family verdict: abstained ({})", reason.label());
+            }
+            None => {}
+        }
         if !report.trusted_sources.is_empty() {
             let sources: Vec<String> = report
                 .trusted_sources
@@ -232,11 +251,11 @@ fn run_match(
             println!("  trusted: {}", sources.join(", "));
         }
         if report.families.is_empty() {
-            println!("  malware: no family match above threshold");
+            println!("  code attribution: no family match above threshold");
         } else {
             for m in &report.families {
                 println!(
-                    "  malware: {:<28} score={:<6.2} excl={:<3} content={:<3} shape={:<3} fuzzy={:<3} coverage={:.1}%",
+                    "  family code: {:<28} score={:<6.2} excl={:<3} content={:<3} shape={:<3} fuzzy={:<3} coverage={:.1}%",
                     m.family,
                     m.score,
                     m.exclusive_functions,
@@ -262,7 +281,7 @@ fn run_match(
         }
         if let Some(strings) = &report.strings {
             println!(
-                "  strings (supporting evidence only): {} -> Trusted {:.1}% ({}), Malware {:.1}% ({}), Shared {:.1}% ({}), Unique {:.1}% ({})",
+                "  string reuse: {} -> Trusted {:.1}% ({}), Malware {:.1}% ({}), Shared {:.1}% ({}), Unique {:.1}% ({})",
                 strings.total_strings,
                 strings.breakdown.trusted_pct,
                 strings.trusted_strings,

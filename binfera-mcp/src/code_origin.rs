@@ -106,8 +106,11 @@ impl FamilyAnalysis {
                     .as_bytes(),
             ),
         };
-        self.cache
-            .join(format!("{sha}-{}-{key}.family.json", self.version))
+        // Reports from before evidence fusion lack a verdict even with a compatible pack.
+        self.cache.join(format!(
+            "{sha}-{}-{key}-fusion-v1.family.json",
+            self.version
+        ))
     }
 
     /// Start background work when a binary is opened. Reopening can retry a failed match.
@@ -419,6 +422,9 @@ impl CodeOrigin {
             "top_family": self.report.families.first().map(family_summary),
             "top_trusted_source": self.report.trusted_sources.first().map(|s| &s.source),
         });
+        if let Some(verdict) = &self.report.verdict {
+            out["verdict"] = json!(verdict);
+        }
         if let Some(strings) = &self.report.strings {
             out["string_origin"] = json!({
                 "breakdown": strings.breakdown,
@@ -446,6 +452,9 @@ impl CodeOrigin {
                 json!({"name": s.source, "matched_functions": s.functions})
             ).collect::<Vec<_>>(),
         });
+        if let Some(verdict) = &r.verdict {
+            out["verdict"] = json!(verdict);
+        }
         out["string_origin"] = match &r.strings {
             Some(strings) => string_origin_details(strings),
             None => json!({"available": false}),
@@ -482,7 +491,7 @@ fn string_hint(strings: &StringOriginReport) -> Value {
             "family": hint.family,
             "exclusive_strings": hint.exclusive_strings,
             "label": "string_only_hint",
-            "note": "Code attribution abstained. Strings alone are a lead to verify, not a family verdict.",
+            "note": "Code attribution abstained. This hint records the family leading on exclusive strings.",
         })
     })
 }

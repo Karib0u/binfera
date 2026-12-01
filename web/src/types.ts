@@ -181,7 +181,7 @@ export interface StringFamilyHit {
   corroborates_code: boolean;
 }
 
-/** String Reuse evidence. Supporting evidence only: it never changes the code verdict. */
+/** String Reuse attribution and candidate evidence. */
 export interface StringOriginReport {
   total_strings: number;
   trusted_strings: number;
@@ -193,7 +193,7 @@ export interface StringOriginReport {
   /** Malware and Shared strings first, then Trusted; Unique strings are only counted. */
   entries: StringMatch[];
   entries_truncated: boolean;
-  /** Only when code attribution abstained: a lead from strings alone, never a verdict. */
+  /** Heuristic lead when code attribution abstained. The calibrated decision is in verdict. */
   string_only_hint?: { family: string; exclusive_strings: number };
 }
 
@@ -206,6 +206,12 @@ export interface FamilyPackInfo {
   format?: string;
   role: "base" | "overlay";
 }
+
+export type EvidenceBasis = "code_and_strings" | "code_only" | "strings_only";
+export type AbstentionReason = "no_candidates" | "below_threshold" | "ambiguous_tie";
+export type FamilyVerdict =
+  | { status: "matched"; family: string; confidence: number; evidence_basis: EvidenceBasis; reasons: string[] }
+  | { status: "abstained"; reason: AbstentionReason };
 
 export interface FamilyReport {
   total_functions: number;
@@ -223,6 +229,8 @@ export interface FamilyReport {
   trusted_symbols?: TrustedSymbolHit[];
   /** BXFAM003: String Reuse evidence, absent with BXFAM002 packs. */
   strings?: StringOriginReport;
+  /** Calibrated decision when the pack set and query support evidence fusion. */
+  verdict?: FamilyVerdict;
 }
 
 export interface Analysis {

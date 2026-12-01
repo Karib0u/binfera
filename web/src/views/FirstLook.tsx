@@ -76,11 +76,14 @@ function originRow(a: Analysis, onOrigin?: (kind: FunctionOriginKind) => void, o
     value: <>{r.trusted_sources.slice(0, 4).map((s) => formatSourceName(s.source)).join(", ")}{r.trusted_sources.length > 4 && <small> +{r.trusted_sources.length - 4} more</small>}<small> · {fns(r.trusted_functions)}</small></>,
     go: () => onOrigin?.("trusted"),
   }] : [];
+  const matchedFamily = r.verdict?.status === "matched" ? r.verdict.family : undefined;
   if (r.families.length) {
-    const others = r.families.slice(1, 4);
+    const others = r.verdict
+      ? r.families.filter((f) => f.family !== matchedFamily).slice(0, 3)
+      : r.families.slice(1, 4);
     return [
       ...(others.length ? [{
-        label: "Also resembles",
+        label: r.verdict ? "Code resembles" : "Also resembles",
         value: <>{others.map((f, i) => <span key={f.family}>{i > 0 && ", "}<code>{f.family}</code></span>)}<small> · {STRENGTH_LABEL[matchStrength(others[0])].toLowerCase()} at best</small></>,
         go: () => onOrigin?.("malware"),
       }] : []),
@@ -90,19 +93,20 @@ function originRow(a: Analysis, onOrigin?: (kind: FunctionOriginKind) => void, o
   const total = a.order.length || r.total_functions;
   const small = Math.max(0, total - r.eligible_functions);
   const parts = [r.trusted_functions > 0 && `${n(r.trusted_functions)} library`, r.shared_malware_functions > 0 && `${n(r.shared_malware_functions)} common malware`, small > 0 && `${n(small)} too small to check`].filter(Boolean);
+  const noFamily = r.verdict ? "No code family" : "No known family";
   const out: Item[] = [{
     label: "Code origin",
-    value: r.eligible_functions === 0 ? <>No known family<small> · no function large enough to check</small></>
-      : r.unique_functions > 0 ? <>No known family · <b>{fns(r.unique_functions, "unique function")}</b> to reverse first{parts.length > 0 && <small> · {parts.join(", ")}</small>}</>
-      : <>No known family · every checked function is already known{parts.length > 0 && <small> · {parts.join(", ")}</small>}</>,
+    value: r.eligible_functions === 0 ? <>{noFamily}<small> · no function large enough to check</small></>
+      : r.unique_functions > 0 ? <>{noFamily} · <b>{fns(r.unique_functions, "unique function")}</b> to reverse first{parts.length > 0 && <small> · {parts.join(", ")}</small>}</>
+      : <>{noFamily} · every checked function is already known{parts.length > 0 && <small> · {parts.join(", ")}</small>}</>,
     go: r.eligible_functions > 0 ? () => onOrigin?.(r.unique_functions > 0 ? "unique" : "trusted") : onPacks,
   }];
   out.push(...libs);
   const hint = r.strings?.string_only_hint;
-  if (hint) out.push({
+  if (hint && hint.family !== matchedFamily) out.push({
     label: "String hint",
     tone: "warn",
-    value: <><code>{hint.family}</code> · {n(hint.exclusive_strings)} exclusive string{hint.exclusive_strings === 1 ? "" : "s"}<small> · low confidence, no code matched</small></>,
+    value: <><code>{hint.family}</code> · {n(hint.exclusive_strings)} exclusive string{hint.exclusive_strings === 1 ? "" : "s"}<small> · code attribution abstained</small></>,
     go: onStrings && (() => onStrings("malware", hint.family)),
   });
   return out;
