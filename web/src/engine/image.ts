@@ -1,4 +1,4 @@
-import type { Arch } from "../types";
+import type { Arch, Packing } from "../types";
 
 /** Normalized file metadata from Rust's image_info API. */
 export interface Section { name: string; va: number; vsize: number; off: number; size: number; perms: string; entropy: number }
@@ -41,6 +41,7 @@ export interface ImageMetadata {
   ptrSize: number;
   littleEndian: boolean;
   warnings: string[];
+  packed?: Packing | null;
   sections: Section[];
   regions: Region[];
   imports: ImportEntry[];

@@ -5,6 +5,7 @@
 use serde::Serialize;
 
 use crate::extract::image::{Architecture, ImageError, LoadedImage, MappedSection};
+use crate::packing::{self, Packing};
 
 mod details;
 mod elf;
@@ -30,6 +31,7 @@ pub struct ImageInfo {
     pub ptr_size: usize,
     pub little_endian: bool,
     pub warnings: Vec<String>,
+    pub packed: Option<Packing>,
     pub sections: Vec<Section>,
     pub regions: Vec<Region>,
     pub imports: Vec<Import>,
@@ -78,14 +80,16 @@ pub struct Export {
 
 /// Inspect headers without recovering or decompiling code, or loading signatures and rules.
 pub fn inspect(bytes: &[u8], arch: Option<&str>) -> Result<ImageInfo, ImageError> {
-    if crate::extract::looks_like_elf(bytes) {
+    let mut info = if crate::extract::looks_like_elf(bytes) {
         let repaired = crate::extract::elf::without_corrupt_section_headers(bytes);
         elf::inspect(repaired.as_deref().unwrap_or(bytes))
     } else if crate::extract::looks_like_macho(bytes) {
         macho::inspect(bytes, arch)
     } else {
         pe::inspect(bytes)
-    }
+    }?;
+    info.packed = packing::detect_bytes(bytes);
+    Ok(info)
 }
 
 fn from_image(bytes: &[u8], image: &LoadedImage, offset: u64) -> ImageInfo {
@@ -103,6 +107,7 @@ fn from_image(bytes: &[u8], image: &LoadedImage, offset: u64) -> ImageInfo {
         ptr_size: image.architecture.pointer_width(),
         little_endian: image.architecture.little_endian(),
         warnings: image.load_diagnostics.clone(),
+        packed: None,
         sections: image
             .sections
             .iter()

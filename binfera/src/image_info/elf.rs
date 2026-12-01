@@ -38,6 +38,7 @@ pub(super) fn inspect(bytes: &[u8]) -> Result<ImageInfo, ImageError> {
             ptr_size: if elf.is_64 { 8 } else { 4 },
             little_endian: elf.little_endian,
             warnings: Vec::new(),
+            packed: None,
             sections: Vec::new(),
             regions: Vec::new(),
             imports: Vec::new(),

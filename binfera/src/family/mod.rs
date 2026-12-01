@@ -225,7 +225,11 @@ pub fn sketch_from_fingerprint(
     path: &str,
     unpacked_dump: bool,
 ) -> SampleSketch {
-    let packed = fp.header.packed.is_some();
+    let packed = fp
+        .header
+        .packed
+        .as_ref()
+        .is_some_and(crate::packing::Packing::is_packed_in_place);
     SampleSketch {
         sha256: fp.header.sha256.clone(),
         family: family.to_owned(),

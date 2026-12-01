@@ -154,6 +154,10 @@ struct Cli {
     #[arg(long, conflicts_with_all = ["decompile_all", "decompile_function", "dump_code_layout", "dump_features", "dump_matches", "file_only", "rules", "signatures", "tag"])]
     image_info: bool,
 
+    /// Classify in-place packing, embedded payloads and installer wrappers.
+    #[arg(long, conflicts_with_all = ["image_info", "decompile_all", "decompile_function", "decompile_serve", "emulate", "triage", "dump_code_layout", "dump_features", "dump_matches", "file_only"])]
+    packing: bool,
+
     /// Try x86/x64 raw code when image inspection finds no executable header.
     #[arg(long, requires = "image_info")]
     guess_shellcode: bool,
@@ -870,6 +874,25 @@ fn run_analysis(cli: &Cli, timings: &mut Timings) -> Result<(), CliError> {
 
     if cli.decompile_serve {
         return run_decompile_serve(&bytes, cli);
+    }
+
+    if cli.packing {
+        let packed = if matches!(cli.format, Format::Sc32 | Format::Sc64) {
+            None
+        } else {
+            binfera::packing::detect_bytes(&bytes)
+        };
+        if cli.json {
+            println!("{}", serde_json::json!({ "packed": packed }));
+        } else if let Some(packing) = packed {
+            println!("{}", packing.summary());
+            for evidence in packing.evidence {
+                println!("  {evidence}");
+            }
+        } else {
+            println!("No packing indicators");
+        }
+        return Ok(());
     }
 
     if cli.image_info {

@@ -867,7 +867,7 @@ pub(crate) fn from_analysis(
     options: &FingerprintOptions,
 ) -> Fingerprint {
     let image = &analysis.image;
-    let info = crate::image_info::inspect(bytes, options.arch.as_deref()).ok();
+    let info = crate::image_info::inspect(original, options.arch.as_deref()).ok();
     let names = names_of(analysis, info.as_ref());
     let lookup = ReferenceLookup::new(analysis);
     // An import stub has no symbol of its own in most files, but it does stand for something.
@@ -1034,18 +1034,15 @@ pub(crate) fn from_analysis(
         });
     }
 
-    let packed = if crate::extract::looks_like_elf(bytes) {
-        crate::packing::detect_elf(bytes)
+    let packed = if image.format == crate::extract::image::ImageFormat::Sc {
+        None
     } else {
-        crate::packing::detect(image, bytes)
+        info.as_ref().map_or_else(
+            || crate::packing::detect_bytes(original),
+            |info| info.packed.clone(),
+        )
     };
-    let mut warnings: Vec<String> = Vec::new();
-    if packed.is_some() {
-        warnings.push(format!(
-            "{} looks packed, so its code is mostly the unpacker's",
-            options.name
-        ));
-    }
+    let warnings = packing_warnings(&options.name, packed.as_ref());
     Fingerprint {
         header: Header {
             version: FINGERPRINT_VERSION,
@@ -1069,6 +1066,19 @@ pub(crate) fn from_analysis(
     }
 }
 
+fn packing_warnings(name: &str, packing: Option<&crate::packing::Packing>) -> Vec<String> {
+    use crate::packing::PackingKind;
+    let Some(packing) = packing else {
+        return Vec::new();
+    };
+    let warning = match packing.kind {
+        PackingKind::PackedInPlace => format!("{name} looks packed, so its code is mostly the unpacker's"),
+        PackingKind::StagerEmbedded => format!("{name} has embedded payload indicators. Fingerprints describe the visible loader code"),
+        PackingKind::BundlerInstaller => format!("{name} appears to be an installer or bundler. Fingerprints describe the visible wrapper code"),
+    };
+    vec![warning]
+}
+
 fn from_features(bytes: &[u8], options: &FingerprintOptions) -> Result<Fingerprint, DiffError> {
     let analysis_options = AnalysisOptions {
         format: options.format,
@@ -1081,6 +1091,11 @@ fn from_features(bytes: &[u8], options: &FingerprintOptions) -> Result<Fingerpri
         return Err(DiffError::DynamicInput);
     };
     let info = crate::image_info::inspect(bytes, options.arch.as_deref()).ok();
+    let packed = info.as_ref().map_or_else(
+        || crate::packing::detect_bytes(bytes),
+        |info| info.packed.clone(),
+    );
+    let warnings = packing_warnings(&options.name, packed.as_ref());
     let (functions, details) = records_from_features(features, options.detail);
     let arch = features
         .global_features
@@ -1100,13 +1115,13 @@ fn from_features(bytes: &[u8], options: &FingerprintOptions) -> Result<Fingerpri
             arch,
             image_base: address_value(&features.base_address).unwrap_or(0),
             entry: None,
-            packed: None,
+            packed,
             source: "features".to_string(),
             file: info
                 .as_ref()
                 .map(|info| file_facts(bytes, info, &[]))
                 .unwrap_or_default(),
-            warnings: Vec::new(),
+            warnings,
         },
         functions,
         details,

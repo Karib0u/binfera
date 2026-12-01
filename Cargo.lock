@@ -111,6 +111,7 @@ dependencies = [
  "insta",
  "lancelot-flirt",
  "md-5",
+ "memchr",
  "msvc-demangler",
  "object",
  "regex",

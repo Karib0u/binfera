@@ -100,7 +100,7 @@ pub(super) fn emit_managed_methods(
         resolved_api_hashes: Vec::new(),
         arch: Some("cil".into()),
         warnings: warnings.clone(),
-        packed: None,
+        packed: crate::packing::detect_bytes(bytes),
         evidence: None,
         triage: Default::default(),
     })?;

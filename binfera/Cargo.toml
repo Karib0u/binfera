@@ -49,6 +49,7 @@ flate2 = "1"
 # including across repeated `.entry().or_default()` updates.
 indexmap = "2"
 goblin = "0.10.7"
+memchr = { version = "2.8.3", default-features = false }
 # The shared x86/x64 decoder. Restrict features to decoding and instruction
 # metadata, plus the masm formatter -- instruction-feature extraction needs it
 # only for mnemonic text (`extract_insn_mnemonic_features`).

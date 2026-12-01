@@ -76,7 +76,7 @@ There are no workflows to learn. Ask in plain words:
 |---|---|
 | `open_binary` | Open a file, or reuse its project. Analysis runs in the background. |
 | `get_project` | Status, revision, run history and coverage. |
-| `get_overview`, `get_capabilities` | File structure, capability matches and a Code Origin summary when a pack is available. |
+| `get_overview`, `get_capabilities` | File structure, packing diagnosis under `image.packed`, capability matches and a Code Origin summary when a pack is available. |
 | `get_code_origin` | Pack info, the four-way code breakdown, top families and trusted sources. Set `include_functions` to include up to 20 malware-attributed functions. |
 | `list_functions` | Filter by documentation or code origin (`malware`, `shared`, `unique`, `trusted`), sort by `importance` or `bottom_up`, search. |
 | `get_function`, `get_references` | Pseudocode with annotations, strings, callers and callees. |

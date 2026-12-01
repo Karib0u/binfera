@@ -215,12 +215,25 @@ fn an_elf_of_an_undecodable_cpu_keeps_its_file_features() {
 
 #[test]
 fn packing_is_read_from_the_headers_of_any_elf() -> Result<(), Box<dyn std::error::Error>> {
-    let path = testfiles_dir()
-        .join("fb5cf3df103336ca6b84a5d0f314bdd394ce7465adac3cf1914d390d62884582.elf_");
-    let mut bytes = std::fs::read(path)?;
-    // UPX writes its marker among the first headers of the file, whatever the CPU.
-    bytes[0x40..0x44].copy_from_slice(b"UPX!");
-    let packing = binfera::packing::detect_elf(&bytes).ok_or("UPX marker is evidence")?;
-    assert_eq!(packing.packer.as_deref(), Some("UPX"));
+    use binfera::packing::{detect_elf, PackingKind};
+
+    let mut go = std::fs::read(
+        testfiles_dir()
+            .join("fb5cf3df103336ca6b84a5d0f314bdd394ce7465adac3cf1914d390d62884582.elf_"),
+    )?;
+    // A standalone marker in the header area is weak evidence on an otherwise ordinary image.
+    go[0x40..0x44].copy_from_slice(b"UPX!");
+    assert_eq!(detect_elf(&go), None);
+
+    let mut packed = std::fs::read(
+        testfiles_dir()
+            .join("c2b2d7cea94179e6c2b6913205e37c45b67ccc0156d8f266548f7f1f95144285.elf_"),
+    )?;
+    // Keep the packed layout and set e_machine to MIPS, which recovery cannot decode.
+    packed[18..20].copy_from_slice(&goblin::elf::header::EM_MIPS.to_le_bytes());
+    assert_eq!(
+        detect_elf(&packed).map(|p| p.kind),
+        Some(PackingKind::PackedInPlace),
+    );
     Ok(())
 }

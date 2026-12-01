@@ -1,3 +1,4 @@
+import { packingLabel } from "../packing";
 import CommentEditor from "../views/CommentEditor";
 import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { Analysis, StringOriginKind } from "../types";
@@ -734,7 +735,7 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
         } : undefined,
       } : undefined,
       stringsShown: a.strings.length, stringsTotal: a.stringsTotal,
-      packed: a.packed ? (a.packed.packer ? `packed with ${a.packed.packer}` : "looks packed") : undefined,
+      packed: a.packed ? packingLabel(a.packed) : undefined,
       findings: d?.anomalies.map((x) => ({ severity: x.severity, text: x.text })) ?? [],
       signatures: d?.signatures.map((x) => `${x.kind}${x.digestMatches === true ? ", digest matches the file" : x.digestMatches === false ? ", digest does not match the file" : ""}`) ?? [],
       capabilities: rules.map((r) => ({

@@ -93,7 +93,7 @@ export async function analyze(file: File, onUpdate: (a: Analysis) => void, signa
       if (e.resolved) a.resolved = new Map(Object.entries(e.resolved).map(([address, name]) => [Number(address), name]));
       if (e.resolved_api_hashes) a.resolved_api_hashes = e.resolved_api_hashes;
       a.arch = e.arch ?? null;
-      a.packed = e.packed ?? null;
+      if (a.image?.packed === undefined) a.packed = e.packed ?? null;
       if (e.triage) {
         a.triageProfiles = new Map(Object.entries(e.triage).map(([address, profile]) => [Number(address), profile]));
         publish();
@@ -144,6 +144,7 @@ export async function analyze(file: File, onUpdate: (a: Analysis) => void, signa
     a.entry = info.entry;
     a.arch = info.arch;
     a.fileWarnings = info.warnings;
+    if (info.packed !== undefined) a.packed = info.packed;
     ({ strings: a.strings, total: a.stringsTotal } = extractStrings(view, a.image));
     flush();
   };
