@@ -4,6 +4,19 @@ Notable changes to binfera. Format follows [Keep a Changelog](https://keepachang
 
 ## [Unreleased]
 
+## [1.2.0]
+
+### Added
+
+- **Emulate in the browser and desktop app.** Run an isolated function with chosen arguments, inspect its return value, memory writes and import calls, or compare writes across recovered call sites. [Emulation guide](docs/emulation.md)
+- **On-demand MCP decompilation.** List and read native functions while the full index builds in the background. [MCP guide](docs/mcp.md)
+- **FileBus handoffs.** Open directly at the function address included with a binary handoff.
+
+### Changed
+
+- **Faster native batch decompilation.** Larger batches run in parallel by default, CLI shards balance work by instruction count, and workers reuse analysis data across requests. Resource-limited retries use a shorter budget. [CLI guide](docs/cli.md#decompilation-stream)
+- **Workbench navigation.** The command palette supports more keyboard actions, menus and dialogs improve keyboard accessibility, and mobile Strings filters are easier to use.
+
 ### Fixed
 
 - **Decompiling mingw x64 programs:** a call followed only by padding up to the next function's unwind entry (mingw's `__stack_chk_fail` and `__report_error`) was treated as returning, so every function with a stack cookie check ran on into the functions after it. On a 1 MB jq build a 46-byte check came out as 657 lines and decompiling the whole file took over half an hour; the check is now 6 lines and the file decompiles in about 30 s. Capability analysis is unchanged: the rule applies to the decompiler's recovery only.
