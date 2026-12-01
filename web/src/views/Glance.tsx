@@ -57,7 +57,6 @@ export function Glance({ a, functions, caps, indicators, onCode, onData, onIndic
         {stat(count(functions), "Functions", onCode)}
         {stat(count(indicators, !!a.image), "Indicators", onIndicators)}
         {stat(count(imports, !!a.image), "Imports & exports", () => onData("imports"), "Imports")}
-        {a.resolved_api_hashes?.length ? stat(a.resolved_api_hashes.length, "Resolved API hashes", () => onData("imports"), "API hashes") : null}
         {stat(count(a.strings.length, !!a.image), "Strings", () => onData("strings"))}
         {stat(count(a.image?.sections.length, !!a.image), "Sections", () => onData("hex"))}
       </div>

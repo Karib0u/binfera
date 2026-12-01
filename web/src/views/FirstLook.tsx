@@ -1,7 +1,8 @@
 import { useMemo } from "react";
 import { entropyOf, HIGH_ENTROPY } from "../engine/entropy";
 import type { Indicator } from "../indicators";
-import { formatSourceName, matchStrength, STRENGTH_LABEL, type FunctionOriginKind } from "../familyOrigin";
+import { ABSTENTION_LABEL, formatSourceName, matchStrength, STRENGTH_LABEL, type FunctionOriginKind } from "../familyOrigin";
+import { apiHashName } from "../resolved";
 import type { Analysis, StringOriginKind } from "../types";
 import { packingLabel } from "../packing";
 import { bytes as size } from "../workspace/labels";
@@ -69,14 +70,18 @@ function originRow(a: Analysis, onOrigin?: (kind: FunctionOriginKind) => void, o
     go: () => onOrigin?.("trusted"),
   }] : [];
   const matchedFamily = r.verdict?.status === "matched" ? r.verdict.family : undefined;
+  // Why the calibrated verdict named no family, said once, in the row that would otherwise hold it.
+  // "No candidates" is what "No known family" already says, so only a close call earns a note.
+  const abstained = r.verdict?.status === "abstained" && r.verdict.reason !== "no_candidates" ?`no confident match: ${ABSTENTION_LABEL[r.verdict.reason].toLowerCase()}` : undefined;
   if (r.families.length) {
+    // Without a calibrated verdict the banner holds the top match; with one, it holds the verdict's family.
     const others = r.verdict
       ? r.families.filter((f) => f.family !== matchedFamily).slice(0, 3)
       : r.families.slice(1, 4);
     return [
       ...(others.length ? [{
-        label: r.verdict ? "Code resembles" : "Also resembles",
-        value: <>{others.map((f, i) => <span key={f.family}>{i > 0 && ", "}<code>{f.family}</code></span>)}<small> · {STRENGTH_LABEL[matchStrength(others[0])].toLowerCase()} at best</small></>,
+        label: abstained ? "Code resembles" : "Also resembles",
+        value: <>{others.map((f, i) => <span key={f.family}>{i > 0 && ", "}<code>{f.family}</code></span>)}<small> · {abstained ?? `${STRENGTH_LABEL[matchStrength(others[0])].toLowerCase()} at best`}</small></>,
         go: () => onOrigin?.("malware"),
       }] : []),
       ...libs,
@@ -85,10 +90,11 @@ function originRow(a: Analysis, onOrigin?: (kind: FunctionOriginKind) => void, o
   const total = a.order.length || r.total_functions;
   const small = Math.max(0, total - r.eligible_functions);
   const parts = [r.trusted_functions > 0 && `${n(r.trusted_functions)} library`, r.shared_malware_functions > 0 && `${n(r.shared_malware_functions)} common malware`, small > 0 && `${n(small)} too small to check`].filter(Boolean);
-  const noFamily = r.verdict ? "No code family" : "No known family";
+  // A strings-only verdict is in the banner above, so this row only speaks for the code.
+  const noFamily = matchedFamily ? "No code family" : "No known family";
   const out: Item[] = [{
     label: "Code origin",
-    value: r.eligible_functions === 0 ? <>{noFamily}<small> · no function large enough to check</small></>
+    value: r.eligible_functions === 0 ? <>{noFamily}<small> · {abstained ?? "no function large enough to check"}</small></>
       : r.unique_functions > 0 ? <>{noFamily} · <b>{fns(r.unique_functions, "unique function")}</b> to reverse first{parts.length > 0 && <small> · {parts.join(", ")}</small>}</>
       : <>{noFamily} · every checked function is already known{parts.length > 0 && <small> · {parts.join(", ")}</small>}</>,
     go: r.eligible_functions > 0 ? () => onOrigin?.(r.unique_functions > 0 ? "unique" : "trusted") : onPacks,
@@ -104,9 +110,9 @@ function originRow(a: Analysis, onOrigin?: (kind: FunctionOriginKind) => void, o
   return out;
 }
 
-export function FirstLook({ a, image, indicators, caps, onPick, onFile, onIndicators, onCaps, onOrigin, onStrings, onPacks }: {
+export function FirstLook({ a, image, indicators, caps, onPick, onFile, onImports, onIndicators, onCaps, onOrigin, onStrings, onPacks }: {
   a: Analysis; image: Image; indicators: Indicator[]; caps: number;
-  onPick: (va: number) => void; onFile: () => void; onIndicators: () => void; onCaps: () => void;
+  onPick: (va: number) => void; onFile: () => void; onImports: () => void; onIndicators: () => void; onCaps: () => void;
   onOrigin?: (kind: FunctionOriginKind) => void; onStrings?: (kind: StringOriginKind | null, query?: string) => void; onPacks?: () => void;
 }) {
   const items = useMemo(() => {
@@ -124,6 +130,12 @@ export function FirstLook({ a, image, indicators, caps, onPick, onFile, onIndica
       go: onFile,
     });
     else out.push({ label: "Packing", value: `No packing indicators · file entropy ${whole.toFixed(1)}` });
+    // APIs looked up by hash at run time: an import table the file chose to hide.
+    const hashed = a.resolved_api_hashes ?? [];
+    if (hashed.length) {
+      const names = [...new Set(hashed.map(apiHashName))];
+      out.push({ label: "Hidden imports", tone: "warn", value: <><code title={names[0]}>{clip(names[0])}</code>{names.length > 1 && <small> +{names.length - 1} more</small>}<small> · resolved by hash</small></>, go: onImports });
+    }
     const wx = image.sections.filter((s) => s.perms.includes("w") && s.perms.includes("x"));
     if (wx.length) out.push({ label: "Memory", tone: "warn", value: `${wx.map((s) => s.name || "unnamed").join(", ")} writable and executable`, go: () => onPick(wx[0].va) });
     if (d?.signatures.length) out.push({ label: "Signature", tone: d.signatures.some((s) => s.digestMatches === false) ? "warn" : undefined, value: d.signatures.some((s) => s.digestMatches === false) ? "Digest does not match the file" : `${d.signatures[0].kind}${d.signatures[0].digestMatches ? ", digest matches" : ""}`, go: onFile });

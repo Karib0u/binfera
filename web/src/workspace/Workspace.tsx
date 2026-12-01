@@ -859,7 +859,7 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
         const f = a.functions.get(ad), rules = byFn.get(ad), name = fnLabel(ad, f?.name), mark = embedded?.marks.get(ad);
         const fnOrigin = originIndex.byAddress.get(ad);
         const why = importanceOf?.get(ad);
-        const detail = [hex(ad), ...(why ? [`Importance ${why.score.toFixed(2)}${why.reasons.length ? ` · ${why.reasons.map((r) => r.label).join(" · ")}` : " · No positive feature contributions"}`] : []), fnOrigin?.detail ?? (library.has(ad) ? "library function" : ""), `called by ${callers.get(ad)?.length ?? 0} · calls ${callees.get(ad)?.length ?? 0}`, ...(rules?.map((r) => r.name) ?? [])].filter(Boolean).join("\n");
+        const detail = [hex(ad), ...(why?.reasons.length ? [`Worth reading for ${why.reasons.map((r) => r.label).join(", ")}`] : []), fnOrigin?.detail ?? (library.has(ad) ? "library function" : ""), `called by ${callers.get(ad)?.length ?? 0} · calls ${callees.get(ad)?.length ?? 0}`, ...(rules?.map((r) => r.name) ?? [])].filter(Boolean).join("\n");
         return (
           <button aria-current={sel === ad ? "true" : undefined} title={detail} className={"item compact" + (sel === ad ? " on" : "") + (rules ? " cap-item" : "")} data-ctx-fn={ad} onClick={() => { setCursor(ad); setSel(ad, true); }}>
             <span className="fn"><code>{mark && <i className={"cmp-dot d-" + mark} title={MARK_TITLE[mark]} />}{!mark && fnOrigin && fnOrigin.kind !== "unique" && <i className={"co-dot co-" + fnOrigin.kind} title={fnOrigin.detail} />}{isStarred(ad) && <span className="star">★ </span>}{notes.aiName(ad) && <span className={"ai-mark " + notes.aiName(ad)} title={`Named by AI (${notes.aiName(ad)})`}>✦ </span>}{name}{exportOf(ad) && <span className="exp-tag">export</span>}</code>{rules && <small className="fn-caps">{rules.map((r) => r.name).join(" · ")}</small>}</span>
@@ -889,7 +889,7 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
         const fnOrigin = originIndex.byAddress.get(ad);
         const why = importanceOf?.get(ad);
         return (
-          <button aria-current={sel === ad ? "true" : undefined} title={[why && why.reasons.map((r) => r.label).join(" · "), fnOrigin?.detail, ...(rules?.map((r) => r.name) ?? [])].filter(Boolean).join("\n")} className={"item" + (sel === ad ? " on" : "") + (rules ? " cap-item" : "")} data-ctx-fn={ad} onClick={() => { setCursor(ad); setSel(ad, true); }}>
+          <button aria-current={sel === ad ? "true" : undefined} title={[why?.reasons.length && `Worth reading for ${why.reasons.map((r) => r.label).join(", ")}`, fnOrigin?.detail, ...(rules?.map((r) => r.name) ?? [])].filter(Boolean).join("\n")} className={"item" + (sel === ad ? " on" : "") + (rules ? " cap-item" : "")} data-ctx-fn={ad} onClick={() => { setCursor(ad); setSel(ad, true); }}>
             <span className="fn">
               <span className="m-fnline">
                 <code>{mark && <i className={"cmp-dot d-" + mark} title={MARK_TITLE[mark]} />}{!mark && fnOrigin && fnOrigin.kind !== "unique" && <i className={"co-dot co-" + fnOrigin.kind} title={fnOrigin.detail} />}{isStarred(ad) && <span className="star">★ </span>}{notes.aiName(ad) && <span className={"ai-mark " + notes.aiName(ad)} title={`Named by AI (${notes.aiName(ad)})`}>✦ </span>}{name}{exportOf(ad) && <span className="exp-tag">export</span>}</code>
@@ -992,7 +992,7 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
           <OriginBanner a={a} onFilterOrigin={filterByOrigin} onStrings={showStringsByOrigin} />
         </Glance>
         {image && <div className="ov-wide">
-          <FirstLook a={a} image={image} indicators={indicators} caps={totalCaps} onPick={pickSection} onFile={() => setSel("file")} onIndicators={() => { setStrQuery(""); setStrIndicators(true); setSel("strings"); }} onCaps={() => document.querySelector(".ov .caps")?.scrollIntoView({ behavior: "smooth", block: "start" })} onOrigin={filterByOrigin} onStrings={showStringsByOrigin} onPacks={canManagePacks(a) ? () => setPacksOpen(true) : undefined} />
+          <FirstLook a={a} image={image} indicators={indicators} caps={totalCaps} onPick={pickSection} onFile={() => setSel("file")} onImports={() => setSel("imports")} onIndicators={() => { setStrQuery(""); setStrIndicators(true); setSel("strings"); }} onCaps={() => document.querySelector(".ov .caps")?.scrollIntoView({ behavior: "smooth", block: "start" })} onOrigin={filterByOrigin} onStrings={showStringsByOrigin} onPacks={canManagePacks(a) ? () => setPacksOpen(true) : undefined} />
           <FeatureMap a={a} image={image} onPick={pickSection} onFn={(ad) => setSel(ad)} />
         </div>}
         <div className={"ov-body" + (image && !mobile && !image.details?.anomalies.length ? " solo" : "")}>

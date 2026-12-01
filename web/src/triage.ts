@@ -44,6 +44,21 @@ const labels: Record<string, string> = {
   api_loader: "runtime loader",
   entry_reachable: "reachable from entry",
   back_edges: "back edges",
+  instructions: "size",
+  blocks: "size",
+  conditional_ratio: "branching",
+  bitwise_crypto_ratio: "bitwise arithmetic",
+  arithmetic_ratio: "arithmetic",
+  indirect_jumps: "indirect jumps",
+  memory_ratio: "memory access",
+  string_refs: "strings",
+  high_entropy_strings: "high-entropy strings",
+  import_refs: "imported APIs",
+  api_anti_debug: "anti-debugging APIs",
+  callers: "callers",
+  callees: "calls",
+  call_depth: "call depth",
+  leaf: "leaf function",
 };
 
 export function triageScore(features: ArrayLike<number>, withCapabilities: boolean): TriageScore {
