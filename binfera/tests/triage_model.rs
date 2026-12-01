@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 use binfera::triage::{score, Model, FEATURES};
 
 #[test]

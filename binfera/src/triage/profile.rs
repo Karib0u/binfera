@@ -527,12 +527,10 @@ pub fn collect(analysis: &Analysis, trusted_hashes: &[u64]) -> Profiles {
         let mut previous: Option<u64> = None;
         for insn in function_instructions(function) {
             let at = insn.address;
-            match previous.map(|last| at - last) {
-                Some(delta @ 1..=15) => sites
-                    .last_mut()
-                    .unwrap()
-                    .1
-                    .push(char::from(b"0123456789abcdef"[delta as usize])),
+            match (previous.map(|last| at - last), sites.last_mut()) {
+                (Some(delta @ 1..=15), Some((_, deltas))) => {
+                    deltas.push(char::from(b"0123456789abcdef"[delta as usize]));
+                }
                 _ => sites.push((at, String::new())),
             }
             previous = Some(at);
@@ -640,6 +638,7 @@ pub fn collect(analysis: &Analysis, trusted_hashes: &[u64]) -> Profiles {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use crate::diff::fingerprint::from_analysis;

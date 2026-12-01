@@ -82,7 +82,7 @@ struct CapaPolicy {
 
 static POLICY: LazyLock<CapaPolicy> = LazyLock::new(|| {
     serde_json::from_str(include_str!("capa_feature_policy.json"))
-        .expect("valid embedded capa policy")
+        .unwrap_or_else(|error| panic!("invalid embedded capa policy: {error}"))
 });
 
 /// Check that a completed result document and a standalone triage input refer to the same file.
@@ -160,6 +160,7 @@ impl CapabilitySites {
 pub use profile::collect;
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use serde_json::json;

@@ -919,6 +919,7 @@ impl FamilyPack {
 
 #[cfg(test)]
 #[test]
+#[allow(clippy::unwrap_used)]
 fn reads_the_trusted_string_filter_without_loading_other_tables() {
     let pack = FamilyPack::from_tables(
         Vec::new(),
