@@ -138,6 +138,14 @@ fn number(text: &str) -> Option<usize> {
     }
 }
 
+fn element_size_of(lines: &[String], cursor: &str) -> Option<usize> {
+    lines.iter().find_map(|l| {
+        l.trim()
+            .strip_suffix(&format!(" *{cursor};"))
+            .and_then(element_size)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -187,12 +195,4 @@ mod tests {
         let (out, _) = render(&overlap, &mut Vec::new());
         assert!(out.contains("*(unsigned char *)pxVar2 = 0;"), "{out}");
     }
-}
-
-fn element_size_of(lines: &[String], cursor: &str) -> Option<usize> {
-    lines.iter().find_map(|l| {
-        l.trim()
-            .strip_suffix(&format!(" *{cursor};"))
-            .and_then(element_size)
-    })
 }

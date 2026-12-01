@@ -24,9 +24,23 @@ impl Server {
         data_dir: &std::path::Path,
         engine_version: &str,
     ) -> std::io::Result<Server> {
+        Self::with_api_hash_pack(exe, data_dir, engine_version, None)
+    }
+
+    fn with_api_hash_pack(
+        exe: PathBuf,
+        data_dir: &std::path::Path,
+        engine_version: &str,
+        pack: Option<&std::path::Path>,
+    ) -> std::io::Result<Server> {
         let store = binfera_project::Store::open(&data_dir.join("projects.sqlite3"))
             .map_err(|e| std::io::Error::other(e.to_string()))?;
-        let engine = Engine::new(exe, data_dir.join("cache"), engine_version.to_string());
+        let engine = Engine::with_api_hash_pack(
+            exe,
+            data_dir.join("cache"),
+            engine_version.to_string(),
+            pack,
+        );
         Ok(Server(tools::Tools::new(
             store,
             engine,
@@ -42,7 +56,17 @@ impl Server {
 
 /// Runs the server on stdin/stdout until the client closes the stream. Logs go to stderr only.
 pub fn serve_stdio(exe: PathBuf, engine_version: &str) -> std::io::Result<()> {
-    let mut server = Server::new(exe, &binfera_project::data_dir(), engine_version)?;
+    serve_stdio_with_api_hash_pack(exe, engine_version, None)
+}
+
+/// Start the server with the same API-hash pack in batch and on-demand engine processes.
+pub fn serve_stdio_with_api_hash_pack(
+    exe: PathBuf,
+    engine_version: &str,
+    pack: Option<&std::path::Path>,
+) -> std::io::Result<()> {
+    let mut server =
+        Server::with_api_hash_pack(exe, &binfera_project::data_dir(), engine_version, pack)?;
     let stdin = std::io::stdin();
     rpc::serve(&mut server.0, stdin.lock(), std::io::stdout().lock())
 }

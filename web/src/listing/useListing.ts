@@ -94,7 +94,7 @@ class ListingStore {
     const changed = [];
     for (const [fn, f] of input.functions) {
       const before = previous?.functions.get(fn);
-      if (f.asm?.length && (f.asm !== before?.asm || f.labels !== before?.labels || f.frame !== before?.frame || f.globals !== before?.globals)) changed.push(fn);
+      if (f.asm?.length && (f.asm !== before?.asm || f.labels !== before?.labels || f.frame !== before?.frame || f.globals !== before?.globals || f.resolved_api_hashes !== before?.resolved_api_hashes)) changed.push(fn);
     }
     const removed = [];
     for (const [fn, f] of previous?.functions ?? []) {

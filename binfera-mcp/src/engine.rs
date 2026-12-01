@@ -79,6 +79,7 @@ impl FunctionEntry {
 }
 
 pub struct Index {
+    pub(crate) resolved_api_hashes: Vec<Value>,
     pub functions: Vec<FunctionEntry>,
     by_address: HashMap<u64, usize>,
     /// Function entry addresses in ascending order, for finding the function an address is in.
@@ -120,6 +121,10 @@ impl Index {
             refs_to: HashMap::new(),
             triage: read_triage(value),
             disk: None,
+            resolved_api_hashes: value["resolved_api_hashes"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
         })
     }
 
@@ -321,6 +326,8 @@ pub struct Engine {
     jobs: Arc<Mutex<HashMap<(String, Job), JobState>>>,
     indexes: HashMap<String, Arc<Index>>,
     workers: WorkerPool,
+    api_hash_pack: Option<PathBuf>,
+    api_hash_key: Option<String>,
     images: HashMap<String, Arc<Image>>,
     strings: HashMap<String, Arc<Vec<StringEntry>>>,
     capability_sites: HashMap<String, Arc<CapabilitySites>>,
@@ -338,6 +345,21 @@ fn function_name(text: &str) -> Option<String> {
 
 impl Engine {
     pub fn new(exe: PathBuf, cache_dir: PathBuf, version: String) -> Engine {
+        Self::with_api_hash_pack(exe, cache_dir, version, None)
+    }
+
+    pub(crate) fn with_api_hash_pack(
+        exe: PathBuf,
+        cache_dir: PathBuf,
+        version: String,
+        explicit: Option<&Path>,
+    ) -> Engine {
+        let api_hash_pack = binfera_project::find_api_hash_pack(
+            explicit,
+            cache_dir.parent().unwrap_or(&cache_dir),
+            Some(&exe),
+        );
+        let api_hash_key = binfera_project::api_hash_cache_key(api_hash_pack.as_deref()).ok();
         let _ = std::fs::create_dir_all(&cache_dir);
         let prune_dir = cache_dir.clone();
         std::thread::spawn(move || {
@@ -351,7 +373,9 @@ impl Engine {
             family,
             jobs: Arc::default(),
             indexes: HashMap::new(),
-            workers: WorkerPool::new(),
+            workers: WorkerPool::new(api_hash_pack.clone()),
+            api_hash_pack,
+            api_hash_key,
             images: HashMap::new(),
             strings: HashMap::new(),
             capability_sites: HashMap::new(),
@@ -370,8 +394,16 @@ impl Engine {
                 }
             })
             .collect();
-        self.cache_dir
-            .join(format!("{sha}-{safe}.{}", job.suffix()))
+        let suffix = job.suffix();
+        if job == Job::Decompile {
+            let key = self
+                .api_hash_key
+                .as_deref()
+                .unwrap_or("apihash1.unavailable");
+            self.cache_dir.join(format!("{sha}-{safe}-{key}.{suffix}"))
+        } else {
+            self.cache_dir.join(format!("{sha}-{safe}.{suffix}"))
+        }
     }
 
     pub fn is_ready(&self, sha: &str, job: Job) -> bool {
@@ -418,8 +450,9 @@ impl Engine {
         let exe = self.exe.clone();
         let target = self.cache_file(sha, job);
         let key = (sha.to_string(), job);
+        let pack = self.api_hash_pack.clone();
         std::thread::spawn(move || {
-            let outcome = run_job(&exe, input.path(), job, &target);
+            let outcome = run_job(&exe, input.path(), job, &target, pack.as_deref());
             let mut jobs = jobs.lock().unwrap();
             match outcome {
                 Ok(()) => {
@@ -620,6 +653,9 @@ impl Engine {
             return Err("emulation request exceeds 8 MiB".into());
         }
         let mut command = Command::new(&self.exe);
+        if let Some(pack) = &self.api_hash_pack {
+            command.arg("--api-hash-pack").arg(pack);
+        }
         command
             .env_remove("BINFERA_RULES_DIR")
             .env_remove("CAPA_RULES_DIR")
@@ -705,6 +741,7 @@ fn build_index(file: &PathBuf) -> Result<Index, String> {
     let mut functions = Vec::new();
     let mut names = HashMap::new();
     let mut triage = Profiles::new();
+    let mut resolved_api_hashes = Vec::new();
     let mut offset = 0u64;
     let mut line = String::new();
     loop {
@@ -717,6 +754,9 @@ fn build_index(file: &PathBuf) -> Result<Index, String> {
             if let Ok(value) = serde_json::from_str::<Value>(&line) {
                 if value.get("triage").is_some() {
                     triage = read_triage(&value);
+                }
+                if let Some(rows) = value["resolved_api_hashes"].as_array() {
+                    resolved_api_hashes.clone_from(rows);
                 }
                 if let Some(items) = value["names"].as_object() {
                     for (address, name) in items {
@@ -784,10 +824,17 @@ fn build_index(file: &PathBuf) -> Result<Index, String> {
         refs_to,
         triage,
         disk: Some((file.clone(), Mutex::new(reader.into_inner()))),
+        resolved_api_hashes,
     })
 }
 
-fn run_job(exe: &Path, path: &Path, job: Job, target: &Path) -> Result<(), String> {
+fn run_job(
+    exe: &Path,
+    path: &Path,
+    job: Job,
+    target: &Path,
+    api_hash_pack: Option<&Path>,
+) -> Result<(), String> {
     let mut command = Command::new(exe);
     // `BINFERA_RULES_DIR` is clap's environment fallback for `--rules`, which conflicts with the
     // decompile and image modes, so only the capability run may see it. The server may start from
@@ -813,7 +860,12 @@ fn run_job(exe: &Path, path: &Path, job: Job, target: &Path) -> Result<(), Strin
     }
     match job {
         // The CLI sizes the worker pool from the available cores and the recovered batch.
-        Job::Decompile => command.args(["--decompile-all", "--triage", "--json"]),
+        Job::Decompile => {
+            if let Some(pack) = api_hash_pack {
+                command.arg("--api-hash-pack").arg(pack);
+            }
+            command.args(["--decompile-all", "--triage", "--json"])
+        }
         Job::Capa => command.arg("--json"),
     };
     if job == Job::Decompile {
@@ -1005,7 +1057,7 @@ esac
         let target = dir.path().join("sample-test.decomp.jsonl");
         let run = |name: &str| {
             let (exe, target, sample) = (exe.clone(), target.clone(), dir.path().join(name));
-            std::thread::spawn(move || run_job(&exe, &sample, Job::Decompile, &target))
+            std::thread::spawn(move || run_job(&exe, &sample, Job::Decompile, &target, None))
         };
         let first = run("first");
         let deadline = Instant::now() + Duration::from_secs(5);

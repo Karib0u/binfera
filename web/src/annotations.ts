@@ -1,3 +1,4 @@
+import { apiHashCodeSite, apiHashDetail, apiHashName } from "./resolved";
 import { rowFlow } from "./graph";
 import type { ImageInfo } from "./engine/image";
 import type { Arch, AsmRow, DecompiledFunction, StackSlot } from "./types";
@@ -174,12 +175,12 @@ export function frameUses(f: Pick<DecompiledFunction, "asm" | "frame">, arch: Ar
   return out;
 }
 
-type Noted = Pick<DecompiledFunction, "asm" | "call_args" | "call_pops" | "cfg" | "frame">;
+type Noted = Pick<DecompiledFunction, "asm" | "call_args" | "call_pops" | "cfg" | "frame" | "resolved_api_hashes">;
 const notesCache = new WeakMap<Noted, Map<number, string>>();
 
 /** The comment to show beside each instruction of \p f: the arguments it sets up, then the stack symbols it uses. */
 export function instructionNotes(f: Noted | undefined, arch: Arch): Map<number, string> | undefined {
-  if (!f || (!f.call_args?.length && !f.frame?.length)) return undefined;
+  if (!f || (!f.call_args?.length && !f.frame?.length && !f.resolved_api_hashes?.length)) return undefined;
   const cached = notesCache.get(f);
   if (cached) return cached;
   const notes = new Map<number, string>();
@@ -188,6 +189,12 @@ export function instructionNotes(f: Noted | undefined, arch: Arch): Map<number, 
     const names = [...(args.get(at) ?? [])];
     for (const n of uses.get(at) ?? []) if (!names.includes(n)) names.push(n);
     notes.set(at, names.join(", "));
+  }
+  for (const hash of f.resolved_api_hashes ?? []) {
+    const at = apiHashCodeSite(hash);
+    const text = `${apiHashName(hash)} (${apiHashDetail(hash)})`;
+    const previous = notes.get(at);
+    notes.set(at, previous ? `${previous} · ${text}` : text);
   }
   notesCache.set(f, notes);
   return notes;

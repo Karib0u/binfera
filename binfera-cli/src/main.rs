@@ -56,6 +56,10 @@ struct Cli {
     #[arg(short = 'f', long = "format", value_enum, default_value_t = Format::Auto, global = true)]
     format: Format,
 
+    /// Offline API hash pack for decompilation (defaults to the native Core pack).
+    #[arg(long, global = true, value_name = "PATH")]
+    api_hash_pack: Option<PathBuf>,
+
     /// Decompile a supported native image function by virtual address (requires decompiler feature).
     /// Repeat the option for several functions; more than one needs --unit
     #[arg(long, value_parser = parse_function_address, conflicts_with_all = ["dump_code_layout", "dump_features", "dump_matches", "file_only", "rules", "signatures", "tag"])]
@@ -540,8 +544,12 @@ fn run(cli: &Cli) -> Result<ExitCode, CliError> {
                     format!("cannot locate the binfera executable: {e}"),
                 )
             })?;
-            binfera_mcp::serve_stdio(exe, binfera::VERSION_STRING)
-                .map_err(|e| CliError::new(E_CORRUPT_FILE, format!("mcp server: {e}")))?;
+            binfera_mcp::serve_stdio_with_api_hash_pack(
+                exe,
+                binfera::VERSION_STRING,
+                cli.api_hash_pack.as_deref(),
+            )
+            .map_err(|e| CliError::new(E_CORRUPT_FILE, format!("mcp server: {e}")))?;
             return Ok(ExitCode::SUCCESS);
         }
         Some(Command::Fingerprint { input, no_detail }) => {
@@ -1296,7 +1304,7 @@ fn run_emulation(cli: &Cli, bytes: &[u8], address: u64) -> Result<(), CliError> 
         req.timeout_ms = timeout;
     }
     let mut emulator =
-        Emulator::open(bytes, &decompiler_options(cli)).map_err(|e| error(e.to_string()))?;
+        Emulator::open(bytes, &decompiler_options(cli)?).map_err(|e| error(e.to_string()))?;
     let result = if cli.emulate_call_sites {
         serde_json::to_value(
             emulator
@@ -1340,7 +1348,7 @@ fn run_decompile_all(_: &[u8], _: &Cli) -> Result<(), CliError> {
 #[cfg(feature = "decompiler")]
 fn run_decompile_all(bytes: &[u8], cli: &Cli) -> Result<(), CliError> {
     use binfera::decompiler::decompile_all_with_signature_jobs;
-    let options = decompiler_options(cli);
+    let options = decompiler_options(cli)?;
     let signature_jobs = if cfg!(target_arch = "wasm32") || !cli.decompile_retry.is_empty() {
         Jobs::SERIAL
     } else {
@@ -1409,8 +1417,42 @@ fn run_decompilation(_: &Cli, _: &[u8], _: &[u64]) -> Result<(), CliError> {
 }
 
 #[cfg(feature = "decompiler")]
-fn decompiler_options(cli: &Cli) -> binfera::decompiler::BatchOptions {
-    binfera::decompiler::BatchOptions {
+fn load_api_hash_pack(cli: &Cli) -> Result<Option<binfera::api_hash::Database>, CliError> {
+    use binfera::api_hash::Database;
+
+    // Persistent workers receive the analyzed findings in their recovery snapshot.
+    if cli.decompile_cache.is_some() && cli.decompile_all {
+        return Ok(None);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    let path = binfera_project::resolve_api_hash_pack(cli.api_hash_pack.as_deref());
+    #[cfg(target_arch = "wasm32")]
+    let path = cli.api_hash_pack.clone();
+
+    let Some(path) = path else {
+        #[cfg(not(target_arch = "wasm32"))]
+        return Ok(Some(Database::bundled()));
+        #[cfg(target_arch = "wasm32")]
+        return Ok(None);
+    };
+
+    let error = |message| {
+        CliError::new(
+            E_CORRUPT_FILE,
+            format!("API-hash pack {}: {message}", path.display()),
+        )
+    };
+    let bytes = std::fs::read(&path).map_err(|e| error(e.to_string()))?;
+    Database::from_bytes(bytes)
+        .map(Some)
+        .map_err(|e| error(e.to_string()))
+}
+
+#[cfg(feature = "decompiler")]
+fn decompiler_options(cli: &Cli) -> Result<binfera::decompiler::BatchOptions, CliError> {
+    Ok(binfera::decompiler::BatchOptions {
+        api_hash_pack: load_api_hash_pack(cli)?,
         format: cli.format.into(),
         arch: Some(cli.arch.clone()),
         os: Some(cli.os.clone()),
@@ -1426,7 +1468,7 @@ fn decompiler_options(cli: &Cli) -> binfera::decompiler::BatchOptions {
         } else {
             binfera::decompiler::RetryPolicy::Deferred
         },
-    }
+    })
 }
 
 #[cfg(feature = "decompiler")]
@@ -1457,7 +1499,7 @@ fn run_decompilation(cli: &Cli, bytes: &[u8], addresses: &[u64]) -> Result<(), C
         ));
     }
     let error = decompile_error;
-    let (mut session, _) = decompiler_options(cli).open(bytes).map_err(error)?;
+    let (mut session, _) = decompiler_options(cli)?.open(bytes).map_err(error)?;
     if cli.resource_retry {
         session.set_resource_retry_limits();
     }
@@ -1470,6 +1512,14 @@ fn run_decompilation(cli: &Cli, bytes: &[u8], addresses: &[u64]) -> Result<(), C
             let mut json = serde_json::to_value(&unit)
                 .map_err(|e| CliError::new(E_CORRUPT_FILE, e.to_string()))?;
             json["file_warnings"] = serde_json::json!(session.warnings());
+            let hashes: Vec<_> = session
+                .resolved_api_hashes()
+                .iter()
+                .filter(|hit| addresses.contains(&hit.function))
+                .collect();
+            if !hashes.is_empty() {
+                json["resolved_api_hashes"] = serde_json::json!(hashes);
+            }
             println!(
                 "{}",
                 serde_json::to_string_pretty(&json)

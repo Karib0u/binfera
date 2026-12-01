@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
-const MAGIC: &[u8; 8] = b"BNVR0003";
+const MAGIC: &[u8; 8] = b"BNVR0004";
 const MAX_SNAPSHOT_SIZE: usize = 1_073_741_824;
 
 fn config() -> impl bincode::config::Config {

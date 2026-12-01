@@ -655,7 +655,7 @@ mod tests {
             !masked.contains("DAT_1") && !masked.contains("FUN_2") && !masked.contains("unaff_x")
         );
         assert!(masked.contains('a') && masked.contains('d'));
-        assert_eq!(mask_literals("\"unterminated").len() >= 1, true);
+        assert!(!mask_literals("\"unterminated").is_empty());
     }
 
     #[test]

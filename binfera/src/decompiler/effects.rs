@@ -139,11 +139,10 @@ mod tests {
     }
 
     /// The (target, fixup) pairs of a compiler spec, leading underscores removed.
-    fn spec_pairs(path: &str) -> BTreeSet<(String, String)> {
+    fn spec_pairs(path: &str) -> anyhow::Result<BTreeSet<(String, String)>> {
         let text = std::fs::read_to_string(
             concat!(env!("CARGO_MANIFEST_DIR"), "/../third_party/ghidra/specs/").to_owned() + path,
-        )
-        .expect("vendored compiler spec");
+        )?;
         // Commented-out fixups are not part of the specification the engine loads.
         let mut text = text;
         while let Some(start) = text.find("<!--") {
@@ -154,20 +153,23 @@ mod tests {
         }
         let mut pairs = BTreeSet::new();
         for block in text.split("<callfixup name=\"").skip(1) {
-            let (fixup, rest) = block.split_once('"').expect("fixup name");
-            let body = rest.split("</callfixup>").next().expect("fixup body");
+            let (fixup, rest) = block
+                .split_once('"')
+                .ok_or_else(|| anyhow::anyhow!("fixup name missing"))?;
+            let body = rest
+                .split_once("</callfixup>")
+                .map_or(rest, |(body, _)| body);
             for target in body.split("<target name=\"").skip(1) {
                 let name = target
-                    .split('"')
-                    .next()
-                    .expect("target name")
+                    .split_once('"')
+                    .map_or(target, |(name, _)| name)
                     .trim_start_matches('_');
                 if !name.starts_with("thunk_") && !name.starts_with("FID_conflict") {
                     pairs.insert((name.to_owned(), fixup.to_owned()));
                 }
             }
         }
-        pairs
+        Ok(pairs)
     }
 
     fn table(entries: &[(&str, &str)]) -> BTreeSet<(String, String)> {
@@ -178,10 +180,11 @@ mod tests {
     }
 
     #[test]
-    fn tables_match_the_vendored_compiler_specs() {
-        assert_eq!(table(FIXUPS_X64), spec_pairs("x86-64-win.cspec"));
-        assert_eq!(table(FIXUPS_X86), spec_pairs("x86win.cspec"));
-        assert_eq!(table(FIXUPS_X86_GCC), spec_pairs("x86gcc.cspec"));
+    fn tables_match_the_vendored_compiler_specs() -> anyhow::Result<()> {
+        assert_eq!(table(FIXUPS_X64), spec_pairs("x86-64-win.cspec")?);
+        assert_eq!(table(FIXUPS_X86), spec_pairs("x86win.cspec")?);
+        assert_eq!(table(FIXUPS_X86_GCC), spec_pairs("x86gcc.cspec")?);
+        Ok(())
     }
 
     #[test]

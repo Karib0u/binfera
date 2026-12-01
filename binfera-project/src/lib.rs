@@ -20,6 +20,8 @@ pub use cache::{
     cache_max_bytes, cache_tempfile, prune_cache, publish_cache_file, touch_cache_file,
 };
 
+mod api_hash_pack;
+pub use api_hash_pack::{api_hash_cache_key, find_api_hash_pack, resolve_api_hash_pack};
 mod family_pack;
 pub use family_pack::{
     find_family_pack, find_family_packs, resolve_family_pack, resolve_family_packs,

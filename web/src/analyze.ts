@@ -1,6 +1,6 @@
 import type { Arch } from "./graph";
 import type { TriageProfile } from "./triage";
-import type { Analysis, DecompiledFunction, FamilyReport, Packing } from "./types";
+import type { Analysis, DecompiledFunction, FamilyReport, Packing, ResolvedApiHash } from "./types";
 import { addFamilyOverlay, loadAssets, loadEngine, loadEngineId, loadFamilyPacks, NATIVE, pickNativeFamilyOverlay, pickNativeFamilyPack, removeFamilyOverlay, removeNativeFamilyOverlay, setCustomFamilyPack, winApiFor } from "./engine/assets";
 import { summarizeCapa } from "./engine/capa";
 import { EngineError, runEngine, TOO_LARGE } from "./engine/run";
@@ -11,7 +11,7 @@ import type { RawCodeOptions } from "./engine/engine.worker";
 import { shellcodePayload } from "./engine/shellcode";
 
 type Event =
-  | { type: "start"; warnings?: string[]; functions: number[]; names?: Record<string, string>; resolved?: Record<string, string>; arch?: Arch; packed?: Packing | null; triage?: Record<string, TriageProfile> }
+  | { type: "start"; warnings?: string[]; functions: number[]; names?: Record<string, string>; resolved?: Record<string, string>; resolved_api_hashes?: ResolvedApiHash[]; arch?: Arch; packed?: Packing | null; triage?: Record<string, TriageProfile> }
   | { type: "settled" }
   | { type: "done"; warnings?: string[] }
   | ({ type: "function" } & DecompiledFunction);
@@ -19,6 +19,10 @@ type Event =
 const message = (e: unknown) => String((e as Error)?.message ?? e);
 /** An emulation run, from opening the image to its JSON, as `binfera mcp` bounds it. */
 const EMULATION_DEADLINE_MS = 120_000;
+
+function usesApiHashes(format?: string, arch?: string | null) {
+  return format !== "macho" && (arch === "x86" || arch === "x64");
+}
 
 /**
  * iPhones and iPads (iPadOS reports itself as a Mac with a touch screen) kill a tab that holds
@@ -87,6 +91,7 @@ export async function analyze(file: File, onUpdate: (a: Analysis) => void, signa
       }
       // Every shard reports the same globals.
       if (e.resolved) a.resolved = new Map(Object.entries(e.resolved).map(([address, name]) => [Number(address), name]));
+      if (e.resolved_api_hashes) a.resolved_api_hashes = e.resolved_api_hashes;
       a.arch = e.arch ?? null;
       a.packed = e.packed ?? null;
       if (e.triage) {
@@ -147,7 +152,7 @@ export async function analyze(file: File, onUpdate: (a: Analysis) => void, signa
     if (!previous?.retry_pending) return;
     let output = "";
     try {
-      const assets = await loadAssets(a.image?.fidArch ?? null, progress, a.image?.format === "pe", winApiFor(a.image?.arch, a.image?.format));
+      const assets = await loadAssets(a.image?.fidArch ?? null, progress, a.image?.format === "pe", winApiFor(a.image?.arch, a.image?.format), false, usesApiHashes(a.image?.format, a.image?.arch));
       if (signal.aborted) return;
       await runEngine({ kind: "decompileOne", module: assets.module, sample: bytes.slice(0), data: assets.data("decompile"), address, resourceRetry: true, raw },
         (line) => { output += line + "\n"; }, signal);
@@ -169,7 +174,7 @@ export async function analyze(file: File, onUpdate: (a: Analysis) => void, signa
     signal.addEventListener("abort", stop);
     runSignal.addEventListener("abort", stop);
     try {
-      const assets = await loadAssets(a.image?.fidArch ?? null, () => {}, false, winApiFor(a.image?.arch, a.image?.format));
+      const assets = await loadAssets(a.image?.fidArch ?? null, () => {}, false, winApiFor(a.image?.arch, a.image?.format), false, usesApiHashes(a.image?.format, a.image?.arch));
       if (run.signal.aborted) throw new DOMException("aborted", "AbortError");
       let output = "";
       await runEngine({ kind: "emulate", module: assets.module, sample: bytes.slice(0), data: assets.data("decompile"), address, request, callSites, raw },
@@ -320,6 +325,7 @@ export async function analyze(file: File, onUpdate: (a: Analysis) => void, signa
       a.stringsTotal = 0;
       a.shellcode = undefined;
       a.resolved = undefined;
+      a.resolved_api_hashes = undefined;
       a.arch = null;
       a.packed = null;
       a.fileWarnings = undefined;
@@ -333,7 +339,8 @@ export async function analyze(file: File, onUpdate: (a: Analysis) => void, signa
   const info = JSON.parse(metadata) as ImageMetadata;
   applyImage(info);
 
-  const assets = await loadAssets(info.fidArch, progress, info.format === "pe", winApiFor(info.arch, info.format), !raw);
+  const apiHashes = usesApiHashes(info.format, info.arch);
+  const assets = await loadAssets(info.fidArch, progress, info.format === "pe", winApiFor(info.arch, info.format), !raw, apiHashes);
   if (signal.aborted) return;
   a.ready = true;
   flush();
@@ -392,7 +399,7 @@ export async function analyze(file: File, onUpdate: (a: Analysis) => void, signa
   if (memoryConstrained()) { await decompile(); await familyMatch(); await capa(); } else await Promise.all([familyMatch(), capa(), decompile()]);
   signal.removeEventListener("abort", stopAll);
   if (signal.aborted) return;
-  if (sha256 && engineId && !raw && capaJson !== null && decompComplete && !stop.signal.aborted) {
+  if (sha256 && engineId && !raw && (!apiHashes || assets.apiHashLoaded !== false) && capaJson !== null && decompComplete && !stop.signal.aborted) {
     await writeResults(sha256, engineId, {
       image: new Blob([metadata]), capa: new Blob([capaJson]), decomp: new Blob(decompLines.map(line => line + "\n")),
     });

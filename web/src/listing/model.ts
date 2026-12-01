@@ -1,7 +1,7 @@
 import { mappedOffset, type ImageMetadata, type StructField, type Structure } from "../engine/image";
 import type { AsmRow, DecompiledFunction, StringEntry } from "../types";
 
-export type ListingFunctions = ReadonlyMap<number, Pick<DecompiledFunction, "asm" | "labels" | "frame" | "call_args" | "call_pops" | "cfg">>;
+export type ListingFunctions = ReadonlyMap<number, Pick<DecompiledFunction, "asm" | "labels" | "frame" | "call_args" | "call_pops" | "cfg" | "resolved_api_hashes">>;
 export type ListingImage = Pick<ImageMetadata, "regions" | "sections" | "imports" | "ptrSize"> & { structures?: Structure[] };
 
 export interface PackedFunction {

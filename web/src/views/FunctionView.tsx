@@ -12,6 +12,7 @@ import { cachedFunctionArrows } from "../BranchArrows";
 import { applyNames, Code, importKey } from "../highlight";
 import { fileHandleOrigins } from "../fileHandleOrigins";
 import { resolvedSlots } from "../resolved";
+import { ResolvedApiHashes } from "./ResolvedApiHashes";
 import MoreMenu, { type MenuItem } from "../MoreMenu";
 import { panesOf, VIEW_NAMES, type CodeView, type Layout } from "../workspace/location";
 import { revealIn, Splitter, useMedia, useStored } from "../workspace/panels";
@@ -352,6 +353,7 @@ export function FunctionView({ a, address, rules, origin, resolve, onGoto, calle
     <>
               {!f && <div className="notice"><span className="spin" /> Decompiling…</div>}
               <DecompileNotice key={address} a={a} address={address} />
+              <ResolvedApiHashes compact hits={f?.resolved_api_hashes} onGoto={(at) => { focusInstruction(at); onCursor(at); }} />
               {f?.text && (
                 <>
                   {!mobile && <div className="c-tools"><button onClick={copy} title="Copy the decompiled C, with your names">{copied ? "Copied" : "Copy C"}</button><button aria-pressed={wrap} onClick={() => setWrap((w) => !w)} title="Wrap long lines">Wrap</button></div>}

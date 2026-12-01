@@ -14,14 +14,14 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_LINE: u64 = 64 * 1024 * 1024;
 
 /// Keep one warm process per server. Opening a different image evicts the previous one.
-pub(crate) struct WorkerPool(Arc<Mutex<Option<Worker>>>);
+pub(crate) struct WorkerPool(Arc<Mutex<Option<Worker>>>, Option<PathBuf>);
 
 impl WorkerPool {
-    pub(crate) fn new() -> Self {
-        Self::with_idle_timeout(IDLE_TIMEOUT)
+    pub(crate) fn new(api_hash_pack: Option<PathBuf>) -> Self {
+        Self::with_idle_timeout(IDLE_TIMEOUT, api_hash_pack)
     }
 
-    fn with_idle_timeout(idle_timeout: Duration) -> Self {
+    fn with_idle_timeout(idle_timeout: Duration, api_hash_pack: Option<PathBuf>) -> Self {
         let slot = Arc::new(Mutex::new(None::<Worker>));
         let weak = Arc::downgrade(&slot);
         std::thread::spawn(move || loop {
@@ -36,7 +36,7 @@ impl WorkerPool {
                 slot.take();
             }
         });
-        Self(slot)
+        Self(slot, api_hash_pack)
     }
 
     pub(crate) fn remove(&self, sha: &str) {
@@ -64,7 +64,13 @@ impl WorkerPool {
         if slot.as_ref().is_none_or(|worker| worker.sha != sha) {
             let input = input()?;
             slot.take();
-            *slot = Some(Worker::spawn(exe, sha.to_owned(), target, input)?);
+            *slot = Some(Worker::spawn(
+                exe,
+                sha.to_owned(),
+                target,
+                input,
+                self.1.as_deref(),
+            )?);
         }
         let worker = slot.as_mut().unwrap();
         let result = use_worker(worker);
@@ -100,10 +106,14 @@ impl Worker {
         sha: String,
         target: PathBuf,
         input: Arc<NamedTempFile>,
+        api_hash_pack: Option<&Path>,
     ) -> Result<Self, String> {
         let started = Instant::now();
         let mut command = Command::new(exe);
         crate::engine::configure_triage_pack(&mut command, exe, &target);
+        if let Some(pack) = api_hash_pack {
+            command.arg("--api-hash-pack").arg(pack);
+        }
         let mut child = command
             .args(["--decompile-serve", "--triage"])
             .arg(input.path())
@@ -219,7 +229,7 @@ mod tests {
     #[test]
     fn request_timeout_kills_and_reaps_child() {
         let dir = tempfile::tempdir().unwrap();
-        let pool = WorkerPool::new();
+        let pool = WorkerPool::new(None);
         let mut pid = 0;
         let error = pool
             .with(
@@ -242,7 +252,7 @@ mod tests {
     #[test]
     fn an_idle_worker_is_reaped_without_a_new_request() {
         let dir = tempfile::tempdir().unwrap();
-        let pool = WorkerPool::with_idle_timeout(Duration::from_millis(50));
+        let pool = WorkerPool::with_idle_timeout(Duration::from_millis(50), None);
         let pid = pool
             .with(
                 Path::new(STALLED_WORKER),

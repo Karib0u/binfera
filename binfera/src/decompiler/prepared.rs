@@ -95,6 +95,24 @@ impl PreparedSessionFacts {
         }
     }
 
+    pub(super) fn apply_api_hash_pack(
+        &mut self,
+        analysis: &Analysis,
+        database: &crate::api_hash::Database,
+    ) -> Result<(), DecompileError> {
+        let pack = database
+            .pack()
+            .map_err(|error| DecompileError::Input(error.to_string()))?;
+        let hits = api_hashes::find(analysis, pack, self.convention);
+        for (slot, name) in hits.slots {
+            if !self.build.code_pointer_slots.contains_key(&slot) {
+                self.build.resolved_imports.entry(slot).or_insert(name);
+            }
+        }
+        self.build.resolved_api_hashes = hits.rows;
+        Ok(())
+    }
+
     pub(super) fn open_timed(
         self,
         analysis: &Analysis,
@@ -289,6 +307,7 @@ pub(super) struct BuildFacts {
     pub(super) is_rust: bool,
     pub(super) thunks: BTreeMap<u64, String>,
     pub(super) resolved_imports: BTreeMap<u64, String>,
+    pub(super) resolved_api_hashes: Vec<ResolvedApiHash>,
     pub(super) code_pointer_slots: BTreeMap<u64, u64>,
     pub(super) local_labels: BTreeSet<u64>,
     pub(super) flow_overrides: Vec<FlowOverride>,
@@ -484,6 +503,7 @@ impl BuildFacts {
             macho_header_end: data_symbols::header_end(image),
             thunks,
             resolved_imports,
+            resolved_api_hashes: Vec::new(),
             code_pointer_slots,
             local_labels,
             flow_overrides,

@@ -22,7 +22,7 @@ const assetsSource = (await compile("../src/engine/assets.ts"))
   .replace(/^import wasmUrl.*$/m, 'const wasmUrl = "/assets/engine-hash.wasm";')
   .replaceAll("import.meta.env.BASE_URL", '"/"');
 const assets = await import(moduleUrl(assetsSource));
-const identity = `/assets/engine-hash.wasm:${await digest(rulesBytes.buffer)}`;
+const identity = `/assets/engine-hash.wasm:${await digest(rulesBytes.buffer)}:api-hash-v1.pack`;
 assert.equal(await assets.loadEngineId(), identity);
 assert.equal(await assets.loadEngineId(), identity);
 assert.equal(rulesFetches, 1);
