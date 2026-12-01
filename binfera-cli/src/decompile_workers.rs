@@ -121,7 +121,7 @@ pub(super) fn run(
     // Starting a worker pool roughly doubled the warm runtime of the eight-function
     // fixtures DLL. Keep small batches in-process unless the caller opts into workers.
     let min_functions = if cli.jobs.is_some() { 2 } else { 16 };
-    let Some(function_count) = decompile_all_or_prepare_workers(
+    let Some((function_count, triage)) = decompile_all_or_prepare_workers(
         bytes,
         options,
         &cache,
@@ -183,7 +183,7 @@ pub(super) fn run(
     let mut seen = BTreeSet::new();
     let mut failed = BTreeMap::new();
     let mut deferred = BTreeSet::new();
-    run_stage(shards, jobs, |event| {
+    run_stage(shards, jobs, |mut event| {
         match event["type"].as_str() {
             Some("start") => {
                 if let Some(previous) = &start {
@@ -191,6 +191,9 @@ pub(super) fn run(
                         return Err(error("worker function inventories disagree"));
                     }
                 } else {
+                    if !triage.is_empty() {
+                        event["triage"] = serde_json::to_value(&triage).map_err(error)?;
+                    }
                     emit(out, &event)?;
                     start = Some(event);
                 }

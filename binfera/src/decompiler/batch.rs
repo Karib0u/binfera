@@ -7,6 +7,7 @@ use crate::api::Format;
 use crate::extract::recovery::Analysis;
 use crate::packing::Packing;
 use crate::parallel::Jobs;
+use crate::triage::Profiles;
 use serde::Serialize;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
@@ -55,6 +56,8 @@ pub enum BatchEvent {
         /// Seed kinds and unwind fragments, only with [`BatchOptions::evidence`].
         #[serde(skip_serializing_if = "Option::is_none")]
         evidence: Option<Box<StartEvidence>>,
+        #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+        triage: Profiles,
     },
     Function(Box<BatchFunction>),
     Settled,
@@ -158,7 +161,7 @@ pub fn decompile_all_or_prepare_workers(
     min_functions: usize,
     signature_jobs: Jobs,
     emit: impl FnMut(BatchEvent) -> Result<(), DecompileError>,
-) -> Result<Option<usize>, DecompileError> {
+) -> Result<Option<(usize, Profiles)>, DecompileError> {
     decompile_all_impl(
         bytes,
         options,
@@ -187,7 +190,7 @@ fn decompile_all_impl(
     recovery: Recovery<'_>,
     signature_jobs: Jobs,
     mut emit: impl FnMut(BatchEvent) -> Result<(), DecompileError>,
-) -> Result<Option<usize>, DecompileError> {
+) -> Result<Option<(usize, Profiles)>, DecompileError> {
     let repaired = crate::extract::elf::without_corrupt_section_headers(bytes);
     let bytes = repaired.as_deref().unwrap_or(bytes);
     let shard = options.shard;
@@ -203,15 +206,17 @@ fn decompile_all_impl(
         }
     }
     // The listed analysis can be the compatibility one, which keeps few of the native seeds.
-    let (mut session, analysis, rejected, native_seeds) = match recovery {
+    let (mut session, analysis, rejected, native_seeds, triage) = match recovery {
         #[cfg(not(target_arch = "wasm32"))]
         Recovery::Cached(path) => {
-            let (session, analysis, rejected) = cache::open(bytes, options, path)?;
-            (session, analysis, rejected, None)
+            let (session, analysis, rejected, triage) = cache::open(bytes, options, path)?;
+            (session, analysis, rejected, None, triage)
         }
         _ => {
             let started = std::time::Instant::now();
             let (facts, native) = options.prepare(bytes, signature_jobs)?;
+            let mut triage = options.collect_triage(&native);
+            facts.mark_triage_libraries(&mut triage);
             #[cfg(not(target_arch = "wasm32"))]
             if let Recovery::PrepareWorkers {
                 cache,
@@ -221,13 +226,13 @@ fn decompile_all_impl(
                 let function_count = native.functions.len();
                 if function_count >= min_functions {
                     cache::write(bytes, options, cache, native, facts)?;
-                    return Ok(Some(function_count));
+                    return Ok(Some((function_count, triage)));
                 }
             }
             let mut session = facts.open_timed(&native, started)?;
             let native_seeds = options.evidence.then(|| native.seeds.clone());
             let (analysis, rejected) = selection::select_analysis(bytes, native, &mut session);
-            (session, analysis, rejected, native_seeds)
+            (session, analysis, rejected, native_seeds, triage)
         }
     };
     session.set_limits(options.limits)?;
@@ -241,6 +246,7 @@ fn decompile_all_impl(
             .filter_map(|&a| session.function_name(a).map(|n| (a, n)))
             .collect(),
         functions: addresses.clone(),
+        triage,
         resolved: session.resolved_imports().clone(),
         arch: Some(arch_name.into()),
         warnings: session.warnings().to_vec(),

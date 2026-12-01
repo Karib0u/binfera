@@ -101,6 +101,7 @@ pub(super) fn emit_managed_methods(
         warnings: warnings.clone(),
         packed: None,
         evidence: None,
+        triage: Default::default(),
     })?;
     let (index, count) = options.shard.unwrap_or((0, 1));
     for method in methods
@@ -142,6 +143,7 @@ pub(super) fn emit_data_only_elf(
         warnings: warnings.clone(),
         packed: crate::packing::detect_elf(bytes),
         evidence: None,
+        triage: Default::default(),
     })?;
     emit(BatchEvent::Settled)?;
     emit(BatchEvent::Done { warnings })

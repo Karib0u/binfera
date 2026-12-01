@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 mod capability;
 mod file;
-mod fingerprint;
+pub(crate) mod fingerprint;
 mod matcher;
 pub mod pair;
 

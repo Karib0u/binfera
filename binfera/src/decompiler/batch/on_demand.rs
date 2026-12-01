@@ -7,6 +7,7 @@ pub struct OnDemandDecompiler {
     analysis: Analysis,
     functions: BTreeSet<u64>,
     references: BTreeMap<u64, Vec<u64>>,
+    triage: Profiles,
 }
 
 impl OnDemandDecompiler {
@@ -26,12 +27,16 @@ impl OnDemandDecompiler {
             ));
         }
         let cached = snapshot.and_then(|path| cache::open(bytes, options, path).ok());
-        let (mut session, analysis, rejected) = match cached {
+        let (mut session, analysis, rejected, triage) = match cached {
             Some(prepared) => prepared,
             None => {
                 // Leave the additional compatibility pass to the background batch.
-                let (session, native) = options.open(bytes)?;
-                (session, native, BTreeSet::new())
+                let started = std::time::Instant::now();
+                let (facts, native) = options.prepare(bytes, Jobs::SERIAL)?;
+                let mut triage = options.collect_triage(&native);
+                facts.mark_triage_libraries(&mut triage);
+                let session = facts.open_timed(&native, started)?;
+                (session, native, BTreeSet::new(), triage)
             }
         };
         session.set_limits(options.limits)?;
@@ -42,6 +47,7 @@ impl OnDemandDecompiler {
             analysis,
             functions,
             references,
+            triage,
         })
     }
 
@@ -58,6 +64,10 @@ impl OnDemandDecompiler {
                     .map(|name| (address, name))
             })
             .collect()
+    }
+
+    pub fn triage(&self) -> &Profiles {
+        &self.triage
     }
 
     pub fn arch(&self) -> &str {

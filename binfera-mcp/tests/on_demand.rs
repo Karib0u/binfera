@@ -15,7 +15,14 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::open(false)
+    }
+
+    fn open(wait_capa: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
+        if wait_capa {
+            std::fs::write(dir.path().join("wait-capa"), []).unwrap();
+        }
         let exe = dir.path().join("engine");
         symlink(
             concat!(
@@ -210,4 +217,38 @@ fn a_crashed_worker_is_reaped_and_the_server_respawns_it() {
     fixture.release();
     drop(fixture.server);
     assert!(!running(workers[1]));
+}
+
+#[test]
+fn importance_refines_while_the_decompiler_is_still_running() {
+    let mut fixture = Fixture::open(true);
+    let sorted = json!({"sort": "importance"});
+    let before = fixture.call("list_functions", sorted.clone());
+    assert_eq!(before["functions"][0]["address"], "0x2000");
+    assert_eq!(
+        before["functions"][0]["importance"]["reasons"][0]["label"],
+        "network APIs"
+    );
+    std::fs::write(fixture.path("release-capa"), []).unwrap();
+    wait_until(|| {
+        std::fs::read_dir(fixture.path("cache"))
+            .unwrap()
+            .flatten()
+            .any(|entry| entry.file_name().to_string_lossy().ends_with(".capa.json"))
+    });
+    let after = fixture.call("list_functions", sorted.clone());
+    assert_eq!(after["functions"][0]["address"], "0x1000");
+    assert_eq!(
+        after["functions"][0]["importance"]["reasons"][0]["label"],
+        "2 capabilities"
+    );
+    assert_eq!(after["functions"][1]["importance"]["capabilities"], 0);
+
+    fixture.release();
+    wait_until(|| decompile_cache_exists(fixture.dir.path()));
+    let settled = fixture.call("list_functions", sorted);
+    assert_eq!(
+        after["functions"][0]["importance"],
+        settled["functions"][0]["importance"]
+    );
 }

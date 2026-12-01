@@ -13,16 +13,16 @@ pub(super) fn run(bytes: &[u8], cli: &Cli) -> Result<(), CliError> {
     )
     .map_err(decompile_error)?;
     let mut out = std::io::stdout().lock();
-    write_line(
-        &mut out,
-        &json!({
-            "type": "ready",
-            "functions": session.functions(),
-            "names": session.names(),
-            "arch": session.arch(),
-        }),
-    )
-    .map_err(decompile_error)?;
+    let mut ready = json!({
+        "type": "ready",
+        "functions": session.functions(),
+        "names": session.names(),
+        "arch": session.arch(),
+    });
+    if !session.triage().is_empty() {
+        ready["triage"] = json!(session.triage());
+    }
+    write_line(&mut out, &ready).map_err(decompile_error)?;
     for line in std::io::stdin().lock().lines() {
         let line = line.map_err(|e| decompile_error(DecompileError::Request(e.to_string())))?;
         let address = serde_json::from_str::<Value>(&line)

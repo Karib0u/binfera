@@ -613,6 +613,52 @@ impl FamilyPack {
     }
 
     /// Parses and validates a `BXFAM002` or `BXFAM003` pack from raw bytes.
+    /// Read only the trusted string filter. Triage does not need the code or malware tables.
+    pub fn trusted_string_hashes(bytes: &[u8]) -> Result<Vec<u64>, FamilyError> {
+        let header = PackHeader::parse(bytes)?;
+        let stats = &header.stats;
+        if stats.trusted_strings == 0 {
+            return Ok(Vec::new());
+        }
+        let body = bytes
+            .get(header.header_len()..)
+            .ok_or_else(|| FamilyError::Pack("missing body".into()))?;
+        let mut reader = ZlibDecoder::new(body).take(MAX_DECOMPRESSED_BYTES as u64);
+        for (count, extra) in [(stats.families, 8), (stats.trusted_sources, 0)] {
+            let mut length = [0; 2];
+            for _ in 0..count {
+                reader.read_exact(&mut length)?;
+                skip_bytes(&mut reader, u64::from(u16::from_le_bytes(length)) + extra)?;
+            }
+        }
+        skip_bytes(&mut reader, fixed_table_bytes(stats)? as u64)?;
+        loop {
+            let mut section = [0; 8];
+            reader.read_exact(&mut section)?;
+            let tag = read_u32(&section, 0)?;
+            let len = u64::from(read_u32(&section, 4)?);
+            if tag != TAG_TRUSTED_STRINGS {
+                skip_bytes(&mut reader, len)?;
+                continue;
+            }
+            if len > reader.limit() || len != 8 + 8 * stats.trusted_strings as u64 {
+                return Err(FamilyError::Pack(
+                    "trusted string section size mismatch".into(),
+                ));
+            }
+            let mut body = Vec::new();
+            reader.take(len).read_to_end(&mut body)?;
+            let mut section = Cursor::new(&body);
+            let hashes = read_trusted_strings(&mut section)?;
+            if hashes.len() != stats.trusted_strings {
+                return Err(FamilyError::Pack(
+                    "trusted string count does not match header".into(),
+                ));
+            }
+            return Ok(hashes);
+        }
+    }
+
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, FamilyError> {
         let header = PackHeader::parse(bytes)?;
         let header_len = header.header_len();
@@ -670,13 +716,7 @@ impl FamilyPack {
             trusted_sources.push(name);
         }
 
-        let expected_tail = trusted_count
-            .checked_mul(TRUSTED_RECORD_BYTES)
-            .and_then(|n| n.checked_add(shared_count.checked_mul(SHARED_RECORD_BYTES)?))
-            .and_then(|n| n.checked_add(content_count.checked_mul(HASH_RECORD_BYTES)?))
-            .and_then(|n| n.checked_add(shape_count.checked_mul(HASH_RECORD_BYTES)?))
-            .and_then(|n| n.checked_add(band_count.checked_mul(BAND_RECORD_BYTES)?))
-            .ok_or_else(|| FamilyError::Pack("section size overflow".into()))?;
+        let expected_tail = fixed_table_bytes(&header.stats)?;
         if cursor.remaining() < expected_tail {
             return Err(FamilyError::Pack("truncated table section".into()));
         }
@@ -831,28 +871,7 @@ impl FamilyPack {
     }
 
     fn read_trusted_strings(&mut self, section: &mut Cursor<'_>) -> Result<(), FamilyError> {
-        let encoding = section.u8()?;
-        if encoding != STRING_FILTER_SORTED_U64 {
-            return Err(FamilyError::Pack(format!(
-                "unsupported trusted string filter encoding {encoding}"
-            )));
-        }
-        section.take(3)?;
-        let count = section.u32()? as usize;
-        if count.checked_mul(8) != Some(section.remaining()) {
-            return Err(FamilyError::Pack(
-                "trusted string section size mismatch".into(),
-            ));
-        }
-        let mut hashes = Vec::with_capacity(count);
-        for _ in 0..count {
-            hashes.push(section.u64()?);
-        }
-        if !hashes.is_sorted() {
-            hashes.sort_unstable();
-        }
-        hashes.dedup();
-        self.trusted_strings = hashes;
+        self.trusted_strings = read_trusted_strings(section)?;
         Ok(())
     }
 
@@ -896,6 +915,76 @@ impl FamilyPack {
         self.malware_strings = records;
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn reads_the_trusted_string_filter_without_loading_other_tables() {
+    let pack = FamilyPack::from_tables(
+        Vec::new(),
+        vec!["runtime".into()],
+        vec![TrustedRecord {
+            shape: 1,
+            source_id: 0,
+        }],
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    )
+    .with_trusted_strings(vec![91, 13]);
+    let encoded = pack.to_bytes().unwrap();
+    assert_eq!(
+        FamilyPack::trusted_string_hashes(&encoded).unwrap(),
+        pack.trusted_strings
+    );
+}
+
+fn skip_bytes(reader: &mut impl Read, len: u64) -> Result<(), FamilyError> {
+    if std::io::copy(&mut reader.take(len), &mut std::io::sink())? != len {
+        return Err(FamilyError::Pack("truncated pack section".into()));
+    }
+    Ok(())
+}
+
+fn fixed_table_bytes(stats: &PackStats) -> Result<usize, FamilyError> {
+    [
+        (stats.trusted_shapes, TRUSTED_RECORD_BYTES),
+        (stats.shared_shapes, SHARED_RECORD_BYTES),
+        (stats.content_records, HASH_RECORD_BYTES),
+        (stats.shape_records, HASH_RECORD_BYTES),
+        (stats.band_records, BAND_RECORD_BYTES),
+    ]
+    .into_iter()
+    .try_fold(0_usize, |n, (count, width)| {
+        n.checked_add(count.checked_mul(width)?)
+    })
+    .ok_or_else(|| FamilyError::Pack("section size overflow".into()))
+}
+
+fn read_trusted_strings(section: &mut Cursor<'_>) -> Result<Vec<u64>, FamilyError> {
+    let encoding = section.u8()?;
+    if encoding != STRING_FILTER_SORTED_U64 {
+        return Err(FamilyError::Pack(format!(
+            "unsupported trusted string filter encoding {encoding}"
+        )));
+    }
+    section.take(3)?;
+    let count = section.u32()? as usize;
+    if count.checked_mul(8) != Some(section.remaining()) {
+        return Err(FamilyError::Pack(
+            "trusted string section size mismatch".into(),
+        ));
+    }
+    let mut hashes = Vec::with_capacity(count);
+    for _ in 0..count {
+        hashes.push(section.u64()?);
+    }
+    if !hashes.is_sorted() {
+        hashes.sort_unstable();
+    }
+    hashes.dedup();
+    Ok(hashes)
 }
 
 fn u32_len(len: usize) -> Result<u32, FamilyError> {

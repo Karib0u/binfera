@@ -48,7 +48,7 @@ import { NATIVE } from "../engine/assets";
 import { overallProgress } from "../analysisProgress";
 import { importThunk } from "../annotations";
 import { resolvedSlots } from "../resolved";
-import { callDepths, importance, progress as triageProgress, triageFunctions, type FnSort } from "../triage";
+import { callDepths, compareImportance, importance, progress as triageProgress, triageFunctions, type FnSort } from "../triage";
 import { codeVocabulary, isLocalName } from "../highlight";
 import type { RawCodeOptions } from "../engine/engine.worker";
 
@@ -180,7 +180,7 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
   const [onlyStars, setOnlyStars] = useState(false);
   const [originFilter, setOriginFilter] = useState<FunctionOriginKind | null>(null);
   const [packsOpen, setPacksOpen] = useState(false);
-  const [fnSort, setFnSort] = useState<FnSort>("address");
+  const [fnSort, setFnSort] = useState<FnSort>("importance");
   const [hideLibrary, setHideLibrary] = useStored("hide-library", false);
   const [listingReq, setListingReq] = useState(0);
   const listingSeen = useRef(0);
@@ -366,17 +366,13 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
     return m;
   }, [importRefs, a.image]);
   const originIndex = useMemo(() => buildOriginIndex(a.family, a.capa?.library), [a.family, a.capa]);
-  const library = originIndex.trustedSet;
+  const library = useMemo(() => {
+    const hidden = new Set(originIndex.trustedSet);
+    for (const [address, profile] of a.triageProfiles ?? []) if (profile.library) hidden.add(address);
+    return hidden;
+  }, [originIndex, a.triageProfiles]);
   const libraryCount = useMemo(() => a.order.filter((ad) => library.has(ad)).length, [a.order, library]);
-  // Triage signals: computed once the functions have settled, since they read the call graph and references.
-  const importanceOf = useMemo(() => {
-    if (fnSort !== "importance") return null;
-    const strings = new Map([...fnStrings].map(([ad, l]) => [ad, l.length]));
-    const imports = new Map<number, number>();
-    for (const fns of importRefs.values()) for (const ad of fns) imports.set(ad, (imports.get(ad) ?? 0) + 1);
-    const capabilities = new Map([...byFn].map(([ad, l]) => [ad, l.length]));
-    return importance({ functions: triageFunctions(a, callees), capabilities, strings, imports, callers });
-  }, [fnSort, a.functions, a.order, byFn, fnStrings, importRefs, callers, callees, tick]);
+  const importanceOf = useMemo(() => a.triageProfiles ? importance(a.triageProfiles, a.capa?.rules) : null, [a.triageProfiles, a.capa]);
   const depthOf = useMemo(() => (fnSort === "bottom_up" ? callDepths(triageFunctions(a, callees)) : null), [fnSort, a.functions, a.order, callees]);
   const list = useMemo(() => {
     const needle = q.trim().toLowerCase();
@@ -396,8 +392,7 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
         originLabel.includes(needle) ||
         (byFn.get(ad) ?? []).some((r) => r.name.toLowerCase().includes(needle));
     });
-    // Most capability matches first; functions with the same count keep address order.
-    if (fnSort === "importance" && importanceOf) shown.sort((x, y) => (importanceOf.get(y)?.score ?? 0) - (importanceOf.get(x)?.score ?? 0) || x - y);
+    if (fnSort === "importance" && importanceOf) shown.sort((x, y) => compareImportance(importanceOf, x, y));
     else if (fnSort === "bottom_up" && depthOf) shown.sort((x, y) => (depthOf.get(x) ?? 0) - (depthOf.get(y) ?? 0) || x - y);
     else if (fnSort === "caps") shown.sort((x, y) => (byFn.get(y)?.length ?? 0) - (byFn.get(x)?.length ?? 0) || x - y);
     else if (fnSort === "name") shown.sort((x, y) => fnLabel(x, a.functions.get(x)?.name).localeCompare(fnLabel(y, a.functions.get(y)?.name)) || x - y);
@@ -862,7 +857,7 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
         const f = a.functions.get(ad), rules = byFn.get(ad), name = fnLabel(ad, f?.name), mark = embedded?.marks.get(ad);
         const fnOrigin = originIndex.byAddress.get(ad);
         const why = importanceOf?.get(ad);
-        const detail = [hex(ad), ...(why ? [`importance ${why.score}: ${why.capabilities} capabilities · ${why.imports} imports · ${why.strings} strings · ${why.callers} callers`] : []), fnOrigin?.detail ?? (library.has(ad) ? "library function" : ""), `called by ${callers.get(ad)?.length ?? 0} · calls ${callees.get(ad)?.length ?? 0}`, ...(rules?.map((r) => r.name) ?? [])].filter(Boolean).join("\n");
+        const detail = [hex(ad), ...(why ? [`Importance ${why.score.toFixed(2)}${why.reasons.length ? ` · ${why.reasons.map((r) => r.label).join(" · ")}` : " · No positive feature contributions"}`] : []), fnOrigin?.detail ?? (library.has(ad) ? "library function" : ""), `called by ${callers.get(ad)?.length ?? 0} · calls ${callees.get(ad)?.length ?? 0}`, ...(rules?.map((r) => r.name) ?? [])].filter(Boolean).join("\n");
         return (
           <button aria-current={sel === ad ? "true" : undefined} title={detail} className={"item compact" + (sel === ad ? " on" : "") + (rules ? " cap-item" : "")} data-ctx-fn={ad} onClick={() => { setCursor(ad); setSel(ad, true); }}>
             <span className="fn"><code>{mark && <i className={"cmp-dot d-" + mark} title={MARK_TITLE[mark]} />}{!mark && fnOrigin && fnOrigin.kind !== "unique" && <i className={"co-dot co-" + fnOrigin.kind} title={fnOrigin.detail} />}{isStarred(ad) && <span className="star">★ </span>}{notes.aiName(ad) && <span className={"ai-mark " + notes.aiName(ad)} title={`Named by AI (${notes.aiName(ad)})`}>✦ </span>}{name}{exportOf(ad) && <span className="exp-tag">export</span>}</code>{rules && <small className="fn-caps">{rules.map((r) => r.name).join(" · ")}</small>}</span>
@@ -873,7 +868,7 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
         );
       }} />
   );
-  const activeFilters = (onlyCaps ? 1 : 0) + (onlyStars ? 1 : 0) + (originFilter ? 1 : 0) + (embedded && onlyChanged ? 1 : 0) + (hideLibrary && originFilter !== "trusted" && libraryCount ? 1 : 0) + (fnSort !== "address" ? 1 : 0);
+  const activeFilters = (onlyCaps ? 1 : 0) + (onlyStars ? 1 : 0) + (originFilter ? 1 : 0) + (embedded && onlyChanged ? 1 : 0) + (hideLibrary && originFilter !== "trusted" && libraryCount ? 1 : 0) + (fnSort !== "importance" ? 1 : 0);
   const fnToolsMobile = (
     <div className="m-search">
       <input type="search" enterKeyHint="search" placeholder={`Search ${total || ""} functions`} aria-label="Filter functions" value={q} onChange={(e) => setQ(e.target.value)} />
@@ -890,8 +885,9 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
       render={(ad) => {
         const f = a.functions.get(ad), rules = byFn.get(ad), name = fnLabel(ad, f?.name), mark = embedded?.marks.get(ad);
         const fnOrigin = originIndex.byAddress.get(ad);
+        const why = importanceOf?.get(ad);
         return (
-          <button aria-current={sel === ad ? "true" : undefined} title={[fnOrigin?.detail, ...(rules?.map((r) => r.name) ?? [])].filter(Boolean).join("\n")} className={"item" + (sel === ad ? " on" : "") + (rules ? " cap-item" : "")} data-ctx-fn={ad} onClick={() => { setCursor(ad); setSel(ad, true); }}>
+          <button aria-current={sel === ad ? "true" : undefined} title={[why && why.reasons.map((r) => r.label).join(" · "), fnOrigin?.detail, ...(rules?.map((r) => r.name) ?? [])].filter(Boolean).join("\n")} className={"item" + (sel === ad ? " on" : "") + (rules ? " cap-item" : "")} data-ctx-fn={ad} onClick={() => { setCursor(ad); setSel(ad, true); }}>
             <span className="fn">
               <span className="m-fnline">
                 <code>{mark && <i className={"cmp-dot d-" + mark} title={MARK_TITLE[mark]} />}{!mark && fnOrigin && fnOrigin.kind !== "unique" && <i className={"co-dot co-" + fnOrigin.kind} title={fnOrigin.detail} />}{isStarred(ad) && <span className="star">★ </span>}{notes.aiName(ad) && <span className={"ai-mark " + notes.aiName(ad)} title={`Named by AI (${notes.aiName(ad)})`}>✦ </span>}{name}{exportOf(ad) && <span className="exp-tag">export</span>}</code>

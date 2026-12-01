@@ -25,7 +25,7 @@ export const NATIVE = true;
 export interface Assets {
   /** Unused natively; present so callers share one shape with the browser build. */
   module: WebAssembly.Module;
-  data(kind: "capa" | "decompile"): Record<string, ArrayBuffer>;
+  data(kind: "capa" | "decompile", triage?: boolean): Record<string, ArrayBuffer>;
   rules: Record<string, string>;
 }
 

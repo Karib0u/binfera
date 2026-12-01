@@ -125,6 +125,23 @@ struct Cli {
     #[arg(long, hide = true, requires = "decompile_all")]
     start_evidence: bool,
 
+    /// Rank functions from native recovery, or attach profiles to a decompilation inventory.
+    #[arg(long, requires = "input_file", conflicts_with_all = ["image_info", "decompile_function", "dump_code_layout", "dump_features", "dump_matches", "emulate"])]
+    triage: bool,
+
+    /// Use the trusted string filter from a family pack when profiling.
+    #[arg(long, requires = "triage", value_name = "PACK")]
+    triage_pack: Option<PathBuf>,
+
+    /// Use a completed `--json` capability report to refine standalone triage.
+    #[arg(
+        long,
+        requires = "triage",
+        conflicts_with = "decompile_batch_or_serve",
+        value_name = "JSON"
+    )]
+    triage_capa: Option<PathBuf>,
+
     /// Retry an explicitly selected function with a larger budget for baseline analysis.
     #[arg(long, requires = "decompile_function")]
     resource_retry: bool,
@@ -881,6 +898,9 @@ fn run_analysis(cli: &Cli, timings: &mut Timings) -> Result<(), CliError> {
     if cli.decompile_all {
         return run_decompile_all(&bytes, cli);
     }
+    if cli.triage {
+        return run_triage(&bytes, cli);
+    }
 
     let input = api::Input {
         bytes: &bytes,
@@ -1066,6 +1086,95 @@ fn print_dump_features(parsed: &Freeze) {
     for line in lines {
         println!("{line}");
     }
+}
+
+fn run_triage(bytes: &[u8], cli: &Cli) -> Result<(), CliError> {
+    use binfera::extract::image::Architecture;
+    use binfera::extract::recovery::{self, RecoveryBackend};
+    use binfera::triage::{self, CapabilitySites};
+
+    let error = |message: String| CliError::new(E_CORRUPT_FILE, message);
+    let repaired = binfera::extract::elf::without_corrupt_section_headers(bytes);
+    let analysis = match cli.format {
+        Format::Sc32 => recovery::analyze_shellcode_native(bytes, Architecture::X86),
+        Format::Sc64 => recovery::analyze_shellcode_native(bytes, Architecture::X64),
+        _ if binfera::extract::looks_like_macho(bytes) => {
+            recovery::analyze_macho(bytes, Some(&cli.arch))
+        }
+        _ => recovery::analyze_with_backend(
+            repaired.as_deref().unwrap_or(bytes),
+            RecoveryBackend::Native,
+        ),
+    }
+    .map_err(|e| match e {
+        RecoveryError::TooLarge { .. } => CliError::new(E_FILE_LIMITATION, e.to_string()),
+        _ => error(e.to_string()),
+    })?;
+    let trusted_hashes = triage_pack(cli)
+        .as_deref()
+        .map(|path| {
+            let bytes = read_input(path)?;
+            binfera::family::FamilyPack::trusted_string_hashes(&bytes)
+                .map_err(|e| error(e.to_string()))
+        })
+        .transpose()?;
+    let capa = cli
+        .triage_capa
+        .as_deref()
+        .map(|path| {
+            let doc = serde_json::from_slice::<serde_json::Value>(&read_input(path)?)
+                .map_err(|e| error(e.to_string()))?;
+            if !triage::is_report_for_sample(&doc, bytes) {
+                return Err(error(
+                    "expected a capability report for the same input".into(),
+                ));
+            }
+            let delta = if matches!(cli.format, Format::Sc32 | Format::Sc64) {
+                doc["meta"]["analysis"]["base_address"]["value"]
+                    .as_u64()
+                    .unwrap_or_default()
+            } else {
+                0
+            };
+            Ok(CapabilitySites::from_document_with_base(&doc, delta))
+        })
+        .transpose()?;
+    let profiles = triage::collect(&analysis, trusted_hashes.as_deref().unwrap_or_default());
+    let mut ranked: Vec<_> = profiles
+        .iter()
+        .filter_map(|(&address, profile)| {
+            Some((
+                address,
+                profile.is_library(),
+                profile.rank(address, capa.as_ref())?,
+            ))
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.2.score.total_cmp(&a.2.score).then(a.0.cmp(&b.0)));
+    if cli.json {
+        let rows: Vec<_> = ranked.iter().map(|(address, library, importance)| {
+            serde_json::json!({"address": address, "library": library, "importance": importance})
+        }).collect();
+        serde_json::to_writer(std::io::stdout().lock(), &rows).map_err(|e| error(e.to_string()))?;
+        println!();
+    } else {
+        for (address, _, score) in ranked {
+            let reasons = score
+                .reasons
+                .iter()
+                .map(|r| r.label.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            println!("{address:#x}\t{:.3}\t{reasons}", score.score);
+        }
+    }
+    Ok(())
+}
+
+fn triage_pack(cli: &Cli) -> Option<PathBuf> {
+    cli.triage_pack
+        .clone()
+        .or_else(|| std::env::var_os("BINFERA_TRIAGE_PACK").map(PathBuf::from))
 }
 
 fn print_code_layout(bytes: &[u8]) -> Result<(), CliError> {
@@ -1307,6 +1416,8 @@ fn decompiler_options(cli: &Cli) -> binfera::decompiler::BatchOptions {
         os: Some(cli.os.clone()),
         shard: cli.shard,
         evidence: cli.start_evidence,
+        triage: cli.triage,
+        triage_pack: triage_pack(cli),
         limits: Default::default(),
         retry: if !cli.decompile_retry.is_empty() {
             binfera::decompiler::RetryPolicy::Only(cli.decompile_retry.clone())

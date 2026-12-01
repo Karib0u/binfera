@@ -358,13 +358,16 @@ fn tokens(text: &str) -> Vec<Token<'_>> {
 
 /// Instructions whose operand is half of an address the next instruction completes.
 fn address_page(mnemonic: &str, value: u64) -> Option<u64> {
-    match mnemonic {
-        "adrp" | "auipc" => Some(value),
-        "lui" => Some(value << 16),
-        _ => None,
+    if mnemonic.eq_ignore_ascii_case("adrp") || mnemonic.eq_ignore_ascii_case("auipc") {
+        Some(value)
+    } else if mnemonic.eq_ignore_ascii_case("lui") {
+        Some(value << 16)
+    } else {
+        None
     }
 }
 
+#[derive(Default)]
 struct Normal {
     text: String,
     constants: Vec<u64>,
@@ -379,35 +382,52 @@ fn normalize(
     insn: &DecodedInstruction,
     image: &LoadedImage,
     pages: &mut BTreeMap<String, u64>,
+    text: &str,
+    fingerprint: bool,
 ) -> Normal {
-    let text = insn
-        .disassembly()
-        .unwrap_or_else(|| "(unknown)".to_string());
     let infer = image.image_base >= MIN_INFERRED_BASE;
     let is_address = |value: u64| {
         Some(value) == insn.direct_target
             || Some(value) == insn.memory_target
             || (infer && value >= MIN_INFERRED_ADDRESS && image.section_containing(value).is_some())
     };
-    let parts = tokens(&text);
-    let mnemonic = text.split_whitespace().next().unwrap_or("").to_lowercase();
-    let words: Vec<String> = parts
+    let mnemonic = text.split_whitespace().next().unwrap_or("");
+    let loads_page = address_page(mnemonic, 0).is_some();
+    if !fingerprint && !infer && !loads_page && pages.is_empty() {
+        return Normal::default();
+    }
+    let parts = tokens(text);
+    // Only RISC page-relative addressing needs register names between instructions.
+    let mut operands = parts
         .iter()
         .filter_map(|token| match token {
-            Token::Word(word) => Some(word.to_lowercase()),
+            Token::Word(word) => Some(*word),
             _ => None,
         })
-        .collect();
-    // The register an address page was loaded into, used here with the low half of that address.
-    let paged = words
-        .iter()
-        .skip(1)
-        .find(|word| pages.contains_key(*word))
-        .cloned();
-    let last_number = parts
-        .iter()
-        .rposition(|token| matches!(token, Token::Number(..)));
-    let mut out = String::with_capacity(text.len());
+        .skip(1);
+    let first = (loads_page || !pages.is_empty())
+        .then(|| operands.next())
+        .flatten()
+        .map(str::to_ascii_lowercase);
+    let paged = if pages.is_empty() {
+        None
+    } else {
+        first
+            .iter()
+            .cloned()
+            .chain(operands.map(str::to_ascii_lowercase))
+            .find(|word| pages.contains_key(word))
+    };
+    let last_number = paged.as_ref().and_then(|_| {
+        parts
+            .iter()
+            .rposition(|token| matches!(token, Token::Number(..)))
+    });
+    let mut out = if fingerprint {
+        String::with_capacity(text.len())
+    } else {
+        String::new()
+    };
     let mut constants = Vec::new();
     let mut targets = Vec::new();
     let mut depth = 0_u32;
@@ -415,23 +435,31 @@ fn normalize(
     for (index, token) in parts.iter().enumerate() {
         match *token {
             Token::Word(word) => {
-                out.push_str(&word.to_lowercase());
+                if fingerprint {
+                    out.push_str(&word.to_ascii_lowercase());
+                }
                 after_rip = word.eq_ignore_ascii_case("rip");
             }
             Token::Other(other) => {
-                depth += other.matches(['[', '(']).count() as u32;
-                depth = depth.saturating_sub(other.matches([']', ')']).count() as u32);
-                out.push_str(other);
+                if fingerprint {
+                    depth += other.matches(['[', '(']).count() as u32;
+                    depth = depth.saturating_sub(other.matches([']', ')']).count() as u32);
+                    out.push_str(other);
+                }
                 after_rip = after_rip && other == "+";
             }
             Token::Number(raw, value) => {
-                if let Some(page) = address_page(&mnemonic, value) {
-                    out.push('@');
-                    if let Some(register) = words.get(1) {
+                if let Some(page) = address_page(mnemonic, value) {
+                    if fingerprint {
+                        out.push('@');
+                    }
+                    if let Some(register) = &first {
                         pages.insert(register.clone(), page);
                     }
                 } else if let (Some(register), true) = (&paged, Some(index) == last_number) {
-                    out.push('@');
+                    if fingerprint {
+                        out.push('@');
+                    }
                     let negative = matches!(parts.get(index.wrapping_sub(1)),
                         Some(Token::Other(sign)) if sign.ends_with('-'));
                     let page = pages.get(register).copied().unwrap_or(0);
@@ -441,12 +469,14 @@ fn normalize(
                         page.wrapping_add(value)
                     });
                 } else if after_rip || is_address(value) {
-                    out.push('@');
+                    if fingerprint {
+                        out.push('@');
+                    }
                     if !after_rip {
                         targets.push(value);
                     }
-                } else {
-                    out.push_str(&raw.to_lowercase());
+                } else if fingerprint {
+                    out.push_str(&raw.to_ascii_lowercase());
                     if depth == 0 && value > 0xff {
                         constants.push(value);
                     }
@@ -455,12 +485,12 @@ fn normalize(
             }
         }
     }
-    if address_page(&mnemonic, 0).is_none() {
+    if !loads_page {
         if let Some(register) = &paged {
             pages.remove(register);
         }
         // Writing the register ends what it held.
-        if let Some(first) = words.get(1) {
+        if let Some(first) = &first {
             pages.remove(first);
         }
     }
@@ -471,13 +501,15 @@ fn normalize(
     }
 }
 
-fn function_instructions(function: &Function) -> Vec<&DecodedInstruction> {
+pub(crate) fn function_instructions(function: &Function) -> Vec<&DecodedInstruction> {
     let mut all: Vec<_> = function
         .blocks
         .iter()
         .flat_map(|block| block.insns.iter())
         .collect();
-    all.sort_by_key(|insn| insn.address);
+    if !all.is_sorted_by_key(|insn| insn.address) {
+        all.sort_by_key(|insn| insn.address);
+    }
     all.dedup_by_key(|insn| insn.address);
     all
 }
@@ -504,17 +536,27 @@ enum Thunk {
 
 fn thunk_of(analysis: &Analysis, function: &Function) -> Option<Thunk> {
     let image = &analysis.image;
-    let body: Vec<_> = function_instructions(function)
-        .into_iter()
-        .filter(|insn| {
-            !insn.is_alignment_filler()
-                && !insn
-                    .disassembly()
-                    .is_some_and(|text| text.starts_with("endbr") || text == "nop")
-        })
-        .collect();
-    let last = body.last()?;
-    if !matches!(last.flow, Flow::UnconditionalBranch | Flow::IndirectBranch) || body.len() > 4 {
+    let mut body = function_instructions(function).into_iter().filter(|insn| {
+        !insn.is_alignment_filler()
+            && if image.architecture.is_x86() {
+                !matches!(
+                    insn.x86_instruction().mnemonic(),
+                    iced_x86::Mnemonic::Endbr32 | iced_x86::Mnemonic::Endbr64
+                )
+            } else {
+                !insn.disassembly().is_some_and(|text| text == "nop")
+            }
+    });
+    let mut last = body.next()?;
+    let mut count = 1;
+    for insn in body {
+        count += 1;
+        if count > 4 {
+            return None;
+        }
+        last = insn;
+    }
+    if !matches!(last.flow, Flow::UnconditionalBranch | Flow::IndirectBranch) {
         return None;
     }
     if let Some(name) = [last.memory_target, last.direct_target]
@@ -525,10 +567,156 @@ fn thunk_of(analysis: &Analysis, function: &Function) -> Option<Thunk> {
     {
         return Some(Thunk::Api(name));
     }
-    (body.len() == 1).then_some(())?;
+    (count == 1).then_some(())?;
     last.direct_target
         .filter(|target| *target != function.addr && analysis.functions.contains_key(target))
         .map(Thunk::Code)
+}
+
+/// Reference attribution shared by fingerprinting and triage. The latter only needs
+/// operand targets, so it avoids formatting x86 instructions without inferred addresses.
+pub(crate) struct ReferenceLookup<'a> {
+    analysis: &'a Analysis,
+    thunks: BTreeMap<u64, Thunk>,
+    data_from: BTreeMap<u64, Vec<u64>>,
+}
+
+impl<'a> ReferenceLookup<'a> {
+    pub(crate) fn new(analysis: &'a Analysis) -> Self {
+        let thunks = analysis
+            .functions
+            .values()
+            .filter_map(|function| thunk_of(analysis, function).map(|thunk| (function.addr, thunk)))
+            .collect();
+        let mut data_from = BTreeMap::<u64, Vec<u64>>::new();
+        for (target, sources) in &analysis.data_xrefs {
+            for source in sources {
+                data_from.entry(*source).or_default().push(*target);
+            }
+        }
+        Self {
+            analysis,
+            thunks,
+            data_from,
+        }
+    }
+
+    pub(crate) fn is_import_thunk(&self, address: u64) -> bool {
+        matches!(self.thunks.get(&address), Some(Thunk::Api(_)))
+    }
+
+    fn resolve(&self, mut address: u64) -> Ref {
+        for _ in 0..16 {
+            match self.thunks.get(&address) {
+                Some(Thunk::Api(name)) => return Ref::Api(name.clone()),
+                Some(Thunk::Code(next)) => address = *next,
+                None => break,
+            }
+        }
+        Ref::Call(address)
+    }
+
+    pub(crate) fn operand_targets(
+        &self,
+        insn: &DecodedInstruction,
+        pages: &mut BTreeMap<String, u64>,
+        risc_assembly: Option<&str>,
+    ) -> Vec<u64> {
+        let image = &self.analysis.image;
+        if image.architecture.is_x86() {
+            if image.image_base < MIN_INFERRED_BASE {
+                return Vec::new();
+            }
+            // MASM can spell a signed immediate/displacement with either its magnitude or
+            // its unsigned representation. Other x86 operand numbers are direct targets
+            // or RIP-relative displacements, which add_refs handles from decoded metadata.
+            let op = insn.x86_instruction();
+            let large = |value: u64| value >= MIN_INFERRED_ADDRESS;
+            if !large(op.memory_displacement64())
+                && !op.op_kinds().enumerate().any(|(i, kind)| {
+                    use iced_x86::OpKind::*;
+                    matches!(
+                        kind,
+                        Immediate8
+                            | Immediate8_2nd
+                            | Immediate16
+                            | Immediate32
+                            | Immediate64
+                            | Immediate8to16
+                            | Immediate8to32
+                            | Immediate8to64
+                            | Immediate32to64
+                    ) && large(op.immediate(i as u32))
+                })
+            {
+                return Vec::new();
+            }
+            let assembly = insn.disassembly();
+            return normalize(
+                insn,
+                image,
+                pages,
+                assembly.as_deref().unwrap_or("(unknown)"),
+                false,
+            )
+            .targets;
+        }
+        normalize(
+            insn,
+            image,
+            pages,
+            risc_assembly.unwrap_or("(unknown)"),
+            false,
+        )
+        .targets
+    }
+
+    pub(crate) fn add_refs(
+        &self,
+        insn: &DecodedInstruction,
+        own: &BTreeSet<u64>,
+        mut targets: Vec<u64>,
+        refs: &mut Vec<Ref>,
+    ) {
+        let image = &self.analysis.image;
+        let api = |target| {
+            image
+                .external_bindings
+                .get(&target)
+                .and_then(|names| import_name(names))
+        };
+        if let Some(target) = insn.direct_target.filter(|target| {
+            matches!(
+                insn.flow,
+                Flow::Call | Flow::UnconditionalBranch | Flow::ConditionalBranch
+            ) && !own.contains(target)
+        }) {
+            if let Some(name) = api(target) {
+                refs.push(Ref::Api(name));
+            } else if self.analysis.functions.contains_key(&target) {
+                refs.push(self.resolve(target));
+            }
+        }
+        let data = self.data_from.get(&insn.address);
+        if targets.is_empty() && data.is_none() && insn.memory_target.is_none() {
+            return;
+        }
+        targets.extend(insn.memory_target);
+        targets.extend(data.into_iter().flatten());
+        targets.retain(|target| Some(*target) != insn.direct_target);
+        targets.sort_unstable();
+        targets.dedup();
+        for target in targets {
+            if let Some(name) = api(target) {
+                refs.push(Ref::Api(name));
+            } else if let Some(text) = image
+                .bytes_at(target, 2 * MAX_STRING_CHARS)
+                .and_then(crate::extract::strings::string_at)
+            {
+                refs.push(Ref::Str(text.chars().take(MAX_STRING_CHARS).collect()));
+            }
+        }
+    }
 }
 
 fn minhash(grams: &BTreeSet<u64>) -> Vec<u32> {
@@ -681,33 +869,12 @@ pub(crate) fn from_analysis(
     let image = &analysis.image;
     let info = crate::image_info::inspect(bytes, options.arch.as_deref()).ok();
     let names = names_of(analysis, info.as_ref());
-    let thunks: BTreeMap<u64, Thunk> = analysis
-        .functions
-        .values()
-        .filter_map(|function| thunk_of(analysis, function).map(|thunk| (function.addr, thunk)))
-        .collect();
+    let lookup = ReferenceLookup::new(analysis);
     // An import stub has no symbol of its own in most files, but it does stand for something.
     let mut names = names;
-    for (address, thunk) in &thunks {
+    for (address, thunk) in &lookup.thunks {
         if let Thunk::Api(name) = thunk {
             names.entry(*address).or_insert_with(|| name.clone());
-        }
-    }
-    // A chain of thunks ends in an import or in the code it stands for.
-    let resolve = |mut address: u64| -> Result<u64, String> {
-        for _ in 0..16 {
-            match thunks.get(&address) {
-                Some(Thunk::Api(name)) => return Err(name.clone()),
-                Some(Thunk::Code(next)) => address = *next,
-                None => break,
-            }
-        }
-        Ok(address)
-    };
-    let mut data_from: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
-    for (target, sources) in &analysis.data_xrefs {
-        for source in sources {
-            data_from.entry(*source).or_default().push(*target);
         }
     }
 
@@ -732,7 +899,14 @@ pub(crate) fn from_analysis(
         let mut pages = BTreeMap::new();
         let mut read: BTreeMap<u64, (String, Option<String>, Option<u64>)> = BTreeMap::new();
         for insn in instructions {
-            let normal = normalize(insn, image, &mut pages);
+            let assembly = insn.disassembly();
+            let normal = normalize(
+                insn,
+                image,
+                &mut pages,
+                assembly.as_deref().unwrap_or("(unknown)"),
+                true,
+            );
             if insn.is_alignment_filler() {
                 if options.detail {
                     read.insert(insn.address, (normal.text, None, None));
@@ -755,46 +929,7 @@ pub(crate) fn from_analysis(
             ));
             constants.extend(normal.constants.iter().copied());
 
-            let mut targets: Vec<u64> = normal.targets;
-            targets.extend(insn.memory_target);
-            targets.extend(data_from.get(&insn.address).into_iter().flatten());
-            let branch = insn.direct_target.filter(|target| {
-                matches!(
-                    insn.flow,
-                    Flow::Call | Flow::UnconditionalBranch | Flow::ConditionalBranch
-                ) && !own.contains(target)
-            });
-            targets.retain(|target| Some(*target) != insn.direct_target);
-            targets.sort_unstable();
-            targets.dedup();
-            if let Some(target) = branch {
-                if let Some(name) = image
-                    .external_bindings
-                    .get(&target)
-                    .and_then(|names| import_name(names))
-                {
-                    refs.push(Ref::Api(name));
-                } else if analysis.functions.contains_key(&target) {
-                    refs.push(match resolve(target) {
-                        Ok(code) => Ref::Call(code),
-                        Err(name) => Ref::Api(name),
-                    });
-                }
-            }
-            for target in targets {
-                if let Some(name) = image
-                    .external_bindings
-                    .get(&target)
-                    .and_then(|names| import_name(names))
-                {
-                    refs.push(Ref::Api(name));
-                } else if let Some(text) = image
-                    .bytes_at(target, 2 * MAX_STRING_CHARS)
-                    .and_then(crate::extract::strings::string_at)
-                {
-                    refs.push(Ref::Str(text.chars().take(MAX_STRING_CHARS).collect()));
-                }
-            }
+            lookup.add_refs(insn, &own, normal.targets, &mut refs);
             if options.detail {
                 let mut notes = Vec::new();
                 let mut call = None;

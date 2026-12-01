@@ -47,6 +47,7 @@ export function summarizeCapa(doc: any, imageBase?: number): CapaResult {
     }
     return {
       name: m.name, namespace: m.namespace ?? null, scope, lib: !!m.lib,
+      subscope: !!m.is_subscope_rule || !!m["capa/subscope-rule"], staticScope: typeof m.scopes?.static === "string",
       attack: (m.attack ?? []).map((a: any) => ({ id: a.id, tactic: a.tactic, technique: a.technique, subtechnique: a.subtechnique })),
       mbc: (m.mbc ?? []).map((b: any) => ({ id: b.id, objective: b.objective, behavior: b.behavior, method: b.method })),
       description: m.description ?? "", count: r.matches.length, addresses, evidence,

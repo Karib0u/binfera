@@ -559,61 +559,22 @@ impl Tools {
             None
         };
 
-        // Importance: what a function does that an analyst would want named first.
-        let signals: Option<HashMap<u64, [usize; 4]>> = if complete && sort == "importance" {
-            let capabilities = self.engine.capability_counts(&sha);
-            let string_addresses: HashSet<u64> = self
-                .engine
-                .strings(&project)?
+        let scores = (sort == "importance").then(|| {
+            let capa = self.engine.capability_sites(&sha);
+            index
+                .triage
                 .iter()
-                .map(|s| s.address)
-                .collect();
-            let import_slots: HashSet<u64> = self
-                .engine
-                .image(&project)?
-                .imports
-                .iter()
-                .map(|i| i.2)
-                .collect();
-            Some(
-                index
-                    .functions
-                    .iter()
-                    .map(|f| {
-                        let strings = f
-                            .data_refs
-                            .iter()
-                            .filter(|a| string_addresses.contains(a))
-                            .collect::<HashSet<_>>()
-                            .len();
-                        let imports = f
-                            .data_refs
-                            .iter()
-                            .filter(|a| import_slots.contains(a))
-                            .collect::<HashSet<_>>()
-                            .len();
-                        (
-                            f.address,
-                            [
-                                capabilities.get(&f.address).copied().unwrap_or(0),
-                                strings,
-                                imports,
-                                index.callers.get(&f.address).map_or(0, Vec::len),
-                            ],
-                        )
-                    })
-                    .collect(),
-            )
-        } else {
-            None
-        };
-        let score = |f: &crate::engine::FunctionEntry| -> usize {
-            signals
-                .as_ref()
-                .and_then(|s| s.get(&f.address))
-                .map_or(0, |[c, st, im, ca]| {
-                    c * 10 + st.min(&10) + im.min(&10) * 2 + ca.min(&10) + (f.lines / 40).min(5)
+                .filter_map(|(&address, profile)| {
+                    Some((address, profile.rank(address, capa.as_deref())?))
                 })
+                .collect::<HashMap<_, _>>()
+        });
+        let is_library = |address, key: &str| {
+            library.contains(key)
+                || index
+                    .triage
+                    .get(&address)
+                    .is_some_and(|profile| profile.is_library())
         };
 
         let mut rows: Vec<_> = index
@@ -634,13 +595,13 @@ impl Tools {
                 match filter {
                     "undocumented"
                         if documented.contains(&key)
-                            || library.contains(&key)
+                            || is_library(f.address, &key)
                             || kind == Some(OriginKind::Trusted)
                             || !is_auto_name(&f.name) =>
                     {
                         return false
                     }
-                    "library" if !library.contains(&key) => return false,
+                    "library" if !is_library(f.address, &key) => return false,
                     "unexamined" if examined.contains(&key) => return false,
                     "documented" if !documented.contains(&key) => return false,
                     _ => {}
@@ -650,12 +611,19 @@ impl Tools {
                     .is_none_or(|s| shown.contains(s) || f.name.to_ascii_lowercase().contains(s))
             })
             .collect();
-        match &depth {
-            Some(d) => rows.sort_by_key(|f| (d.get(&f.address).copied().unwrap_or(0), f.address)),
-            None if signals.is_some() => {
-                rows.sort_by_key(|f| (std::cmp::Reverse(score(f)), f.address))
+        match (&depth, &scores) {
+            (Some(d), _) => {
+                rows.sort_by_key(|f| (d.get(&f.address).copied().unwrap_or(0), f.address))
             }
-            None => rows.sort_by_key(|f| f.address),
+            (None, Some(scores)) => {
+                let score = |address| scores.get(&address).map_or(f64::NEG_INFINITY, |s| s.score);
+                rows.sort_by(|a, b| {
+                    score(b.address)
+                        .total_cmp(&score(a.address))
+                        .then(a.address.cmp(&b.address))
+                });
+            }
+            (None, None) => rows.sort_by_key(|f| f.address),
         }
         let total = rows.len();
         let page: Vec<Value> = rows
@@ -664,7 +632,7 @@ impl Tools {
             .take(limit)
             .map(|f| {
                 let key = hex(f.address);
-                let why = signals.as_ref().and_then(|s| s.get(&f.address)).map(|[c, st, im, ca]| json!({"score": score(f), "capabilities": c, "strings": st, "imports": im, "callers": ca}));
+                let why = scores.as_ref().and_then(|s| s.get(&f.address));
                 let mut row = json!({
                     "importance": why,
                     "address": key,
@@ -675,7 +643,7 @@ impl Tools {
                     "callers": index.callers.get(&f.address).map_or(0, Vec::len),
                     "warnings": f.warnings,
                     "documented": documented.contains(&key),
-                    "library": library.contains(&key),
+                    "library": is_library(f.address, &key),
                     "symbol_named": !is_auto_name(&f.name),
                     "examined": examined.contains(&key),
                     "starred": starred.contains(&key),
@@ -1286,7 +1254,7 @@ impl Handler for Tools {
              "inputSchema": schema(json!({"project_id":project,"include_functions":{"type":"boolean"}}), &["project_id"])},
             {"name":"get_capabilities","description":"capa capability matches with the addresses where they matched. Paginated.",
              "inputSchema": schema(json!({"project_id":project,"search":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}}), &["project_id"])},
-            {"name":"list_functions","description":"Recovered functions with current names and a starred boolean, paginated (limit <= 200). filter: all | undocumented (not yet annotated; excludes trusted, library and symbol-named functions) | documented | library | unexamined. origin: all | malware | shared | unique | trusted. Unnamed Trusted functions show the pack's trusted symbol as name, marked name_source: pack_trusted. sort: address | importance (capability matches, referenced strings and imports, callers, size; each row says why) | bottom_up (callees before callers, so names build on each other). Before analysis is ready, the initial inventory is listed in address order; graph and size metrics become available with the full index.",
+            {"name":"list_functions","description":"Recovered functions with current names and a starred boolean, paginated (limit <= 200). filter: all | undocumented (not yet annotated; excludes trusted, library and symbol-named functions) | documented | library | unexamined. origin: all | malware | shared | unique | trusted. Unnamed Trusted functions show the pack's trusted symbol as name, marked name_source: pack_trusted. sort: address | importance (learned recovery score with up to three positive feature contributions, updated after capa) | bottom_up (callees before callers, so names build on each other). Importance is available with the native inventory. Graph metrics become available with the full index.",
              "inputSchema": schema(json!({"project_id":project,"filter":{"type":"string"},"origin":{"type":"string","enum":["all","malware","shared","unique","trusted"]},"sort":{"type":"string","enum":["address","importance","bottom_up"]},"search":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}}), &["project_id"])},
             {"name":"get_function","description":"Pseudocode (with your annotations applied), referenced strings, callers, callees, comments, warnings and code origin when available. Long bodies are paged with offset/max_chars. include_assembly=true adds the instruction list (address and text, paged with assembly_offset/assembly_limit), which is where instruction comments attach. Reading a function marks it examined. Strings carry their String Reuse origin when known; hide_trusted drops Trusted strings. An unnamed Trusted function uses the pack's trusted symbol as name, marked name_source: pack_trusted. Caller information becomes available when the full analysis is ready.",
              "inputSchema": schema(json!({"project_id":project,"address":address,"offset":{"type":"integer"},"max_chars":{"type":"integer"},"hide_trusted":{"type":"boolean"},"include_assembly":{"type":"boolean"},"assembly_offset":{"type":"integer"},"assembly_limit":{"type":"integer"}}), &["project_id","address"])},

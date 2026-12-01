@@ -86,7 +86,7 @@ pub(super) fn open(
     bytes: &[u8],
     options: &BatchOptions,
     path: &Path,
-) -> Result<(DecompilerSession, Analysis, BTreeSet<u64>), DecompileError> {
+) -> Result<(DecompilerSession, Analysis, BTreeSet<u64>, Profiles), DecompileError> {
     let started = std::time::Instant::now();
     let file = std::fs::File::open(path).map_err(error)?;
     if file.metadata().map_err(error)?.len() > MAX_SNAPSHOT_SIZE as u64 {
@@ -105,6 +105,8 @@ pub(super) fn open(
     }
     let (native, facts, compatible): (Analysis, PreparedSessionFacts, bool) =
         bincode::serde::decode_from_reader(&mut input, config()).map_err(error)?;
+    let mut triage = options.collect_triage(&native);
+    facts.mark_triage_libraries(&mut triage);
     let mut session = facts.open(&native)?;
     let analysis = if compatible {
         drop(native);
@@ -116,5 +118,5 @@ pub(super) fn open(
         bincode::serde::decode_from_reader(&mut input, config()).map_err(error)?;
     session.warnings.extend(warnings);
     session.initialization_ms = started.elapsed().as_secs_f64() * 1000.0;
-    Ok((session, analysis, rejected))
+    Ok((session, analysis, rejected, triage))
 }

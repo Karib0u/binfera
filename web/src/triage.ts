@@ -1,43 +1,116 @@
-// Triage order for the function list: what the MCP server's `list_functions` offers, computed in the browser.
+import withoutCapa from "../../binfera/src/triage/linear-without-capa.json";
+import withCapa from "../../binfera/src/triage/linear-with-capa.json";
+import capaPolicy from "../../binfera/src/triage/capa_feature_policy.json";
+import { scorer, type TriageModel } from "./triage-model";
+import type { CapaRule } from "./types";
 
 export interface TriageFunction {
   address: number;
-  /** Pseudocode line count, or 0 while the function is still being decompiled. */
-  lines: number;
   calls: readonly number[];
 }
 
-export interface Signals {
-  capabilities: number;
-  strings: number;
-  imports: number;
-  callers: number;
+/** Serialized by Rust from the native recovery's model inputs and exact instruction starts. */
+export interface TriageProfile {
+  features: number[];
+  sites: [number, string][];
+  library?: boolean;
+}
+
+export interface Contribution {
+  feature: string;
+  label: string;
+  value: number;
+  contribution: number;
+}
+
+export interface TriageScore {
   score: number;
+  reasons: Contribution[];
 }
 
-export interface TriageInput {
-  functions: readonly TriageFunction[];
-  /** How many non-library capability rules matched at each function. */
-  capabilities: ReadonlyMap<number, number>;
-  /** Distinct strings each function references. */
-  strings: ReadonlyMap<number, number>;
-  /** Distinct imported APIs each function references. */
-  imports: ReadonlyMap<number, number>;
-  callers: ReadonlyMap<number, readonly number[]>;
+const preCapa = scorer(withoutCapa as TriageModel);
+const postCapa = scorer(withCapa as TriageModel);
+const labels: Record<string, string> = {
+  indirect_calls: "indirect calls",
+  immediates: "immediate operands",
+  magic_crypto: "crypto constants or instructions",
+  peb_access: "PEB access",
+  untrusted_strings: "untrusted strings",
+  api_crypto: "crypto APIs",
+  api_network: "network APIs",
+  api_process: "process APIs",
+  api_persistence: "persistence APIs",
+  api_filesystem: "filesystem APIs",
+  api_loader: "runtime loader",
+  entry_reachable: "reachable from entry",
+  back_edges: "back edges",
+};
+
+export function triageScore(features: ArrayLike<number>, withCapabilities: boolean): TriageScore {
+  const reasons: Contribution[] = [];
+  const score = (withCapabilities ? postCapa : preCapa)(features, (feature, value, contribution) => {
+    const index = reasons.findIndex((r) => contribution > r.contribution);
+    if (index < 0 && reasons.length === 3) return;
+    const label = feature === "capa_rules" ? `${value} ${value === 1 ? "capability" : "capabilities"}` : labels[feature] ?? feature;
+    reasons.splice(index < 0 ? reasons.length : index, 0, { feature, label, value, contribution });
+    if (reasons.length > 3) reasons.pop();
+  });
+  return { score, reasons };
 }
 
-/** What a function does that an analyst would want named first: capability matches weigh most, then imports,
- *  strings, callers and size. Each term is capped so one noisy signal cannot bury the rest. */
-export function importance(input: TriageInput): Map<number, Signals> {
-  const out = new Map<number, Signals>();
-  for (const f of input.functions) {
-    const strings = input.strings.get(f.address) ?? 0, imports = input.imports.get(f.address) ?? 0;
-    const capabilities = input.capabilities.get(f.address) ?? 0;
-    const callers = input.callers.get(f.address)?.length ?? 0;
-    const score = capabilities * 10 + Math.min(strings, 10) + Math.min(imports, 10) * 2 + Math.min(callers, 10) + Math.min(Math.floor(f.lines / 40), 5);
-    out.set(f.address, { capabilities, strings, imports, callers, score });
+function capabilitySites(rules: readonly CapaRule[]): Map<number, number[]> {
+  const sites = new Map<number, number[]>();
+  rules.forEach((rule, id) => {
+    if (rule.lib || rule.subscope || rule.scope === "file" || rule.staticScope === false
+      || rule.namespace === capaPolicy.excluded_namespace
+      || rule.namespace?.startsWith(`${capaPolicy.excluded_namespace}/`)
+      || capaPolicy.excluded_rules.includes(rule.name)) return;
+    for (const address of rule.addresses) {
+      const at = sites.get(address);
+      if (at) at.push(id);
+      else sites.set(address, [id]);
+    }
+  });
+  return sites;
+}
+
+export function importance(profiles: ReadonlyMap<number, TriageProfile>, rules?: readonly CapaRule[]): Map<number, TriageScore> {
+  const sites = rules && capabilitySites(rules);
+  const addresses = sites && [...sites.keys()].sort((a, b) => a - b);
+  const scores = new Map<number, TriageScore>();
+  for (const [address, profile] of profiles) {
+    if (!sites || !addresses) {
+      scores.set(address, triageScore(profile.features, false));
+      continue;
+    }
+    const matches = new Set(sites.get(address));
+    for (const [start, deltas] of profile.sites) {
+      let lo = 0, hi = addresses.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (addresses[mid] < start) lo = mid + 1;
+        else hi = mid;
+      }
+      if (lo === addresses.length || addresses[lo] > start + 15 * deltas.length) continue;
+      let at = start;
+      for (let i = 0; lo < addresses.length && i <= deltas.length; i++) {
+        while (lo < addresses.length && addresses[lo] < at) lo++;
+        if (addresses[lo] === at) {
+          for (const id of sites.get(at)!) matches.add(id);
+          lo++;
+        }
+        if (i === deltas.length) break;
+        const digit = deltas.charCodeAt(i);
+        at += digit < 97 ? digit - 48 : digit - 87;
+      }
+    }
+    scores.set(address, triageScore([...profile.features, matches.size], true));
   }
-  return out;
+  return scores;
+}
+
+export function compareImportance(scores: ReadonlyMap<number, TriageScore>, a: number, b: number): number {
+  return ((scores.get(b)?.score ?? -Infinity) - (scores.get(a)?.score ?? -Infinity)) || a - b;
 }
 
 /** Call-graph depth, leaves first, so callees are named before their callers. Calls into a cycle count as depth 0. */
@@ -93,21 +166,10 @@ export function progress(order: readonly number[], library: ReadonlySet<number>,
 
 export type FnSort = "address" | "importance" | "bottom_up" | "caps" | "name";
 
-const lineCounts = new WeakMap<object, number>();
-const linesOf = (f: { text?: string }) => {
-  if (!f.text) return 0;
-  let n = lineCounts.get(f);
-  if (n === undefined) { n = f.text.split("\n").length; lineCounts.set(f, n); }
-  return n;
-};
-
-/** The functions as triage reads them. Calls come from the references pass once it has settled, else from recovery. */
+/** Calls come from the references pass once it has settled, else from recovery. */
 export function triageFunctions(
-  a: { order: readonly number[]; functions: ReadonlyMap<number, { text?: string; calls?: number[] }> },
+  a: { order: readonly number[]; functions: ReadonlyMap<number, { calls?: number[] }> },
   callees: ReadonlyMap<number, readonly number[]>,
 ): TriageFunction[] {
-  return a.order.map((address) => {
-    const f = a.functions.get(address);
-    return { address, lines: f ? linesOf(f) : 0, calls: callees.get(address) ?? f?.calls ?? [] };
-  });
+  return a.order.map((address) => ({ address, calls: callees.get(address) ?? a.functions.get(address)?.calls ?? [] }));
 }

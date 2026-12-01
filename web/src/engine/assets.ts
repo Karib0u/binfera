@@ -85,7 +85,7 @@ const loadModule = () => (wasmModule ??= download(wasmUrl).then((b) => WebAssemb
 export interface Assets {
   module: WebAssembly.Module;
   /** Files for the module's `/sigs`. Fresh copies per call, since workers take ownership. */
-  data(kind: "capa" | "decompile"): Record<string, ArrayBuffer>;
+  data(kind: "capa" | "decompile", triage?: boolean): Record<string, ArrayBuffer>;
   rules: Record<string, string>;
 }
 
@@ -98,7 +98,7 @@ export async function loadAssets(arch: Arch, onProgress: (p: Progress | null) =>
   try {
     const fid = arch ? `fid-${arch}.pack` : null;
     const winapi = winApi ? `winapi${winApi}.pack` : null;
-    const [module, sigs, pack, api, rules] = await Promise.all([
+    const [module, sigs, pack, api, rules, family] = await Promise.all([
       loadModule(),
       Promise.all(signatures ? SIGNATURES.map((n) => download(`${base}sigs/${n}`)) : []),
       fid ? download(`${base}sigs/${fid}z`).then(async (bytes) => new Uint8Array(await new Response(
@@ -108,17 +108,18 @@ export async function loadAssets(arch: Arch, onProgress: (p: Progress | null) =>
       // CDN compresses in transit, and the engine copies it out of the file system anyway.
       winapi ? download(`${base}sigs/${winapi}`) : Promise.resolve(null),
       download(`${base}rules.json`).then((b) => JSON.parse(new TextDecoder().decode(b)) as Record<string, string>),
-      familyPack ? download(FAMILY_PACK).catch(() => null) : null,
+      familyPack ? loadBaseFamilyPack() : null,
     ]);
     const copy = (b: Uint8Array<ArrayBuffer>) => b.slice().buffer;
     return {
       module,
       rules,
-      data(kind) {
+      data(kind, triage) {
         const files: Record<string, ArrayBuffer> = {};
         sigs.forEach((bytes, i) => (files[SIGNATURES[i]] = copy(bytes)));
         if (kind === "decompile" && fid && pack) files[fid] = copy(pack);
         if (kind === "decompile" && winapi && api) files[winapi] = copy(api);
+        if (triage && family?.format === "BXFAM003") files["triage.bxfam"] = copy(family.bytes);
         return files;
       },
     };
@@ -200,12 +201,7 @@ export function removeFamilyOverlay(index: number): void {
 
 const copy = (p: HeldPack): FamilyPackBytes => ({ name: p.name, size: p.bytes.byteLength, format: p.format, bytes: p.bytes.slice().buffer });
 
-/**
- * The packs to match against, base first: the user-loaded pack or the hosted starter pack
- * (`sigs/family.bxfam`), then the overlays. Empty when there is no base pack, so builds without a
- * pack stay quiet; missing or non-pack responses count as no pack.
- */
-export async function loadFamilyPacks(): Promise<FamilyPackBytes[]> {
+async function loadBaseFamilyPack(): Promise<HeldPack | null> {
   // Shares `download`'s cache: the analysis usually fetched it already, with progress, in loadAssets.
   defaultFamilyPack ??= download(FAMILY_PACK)
     .then((buf) => {
@@ -213,7 +209,16 @@ export async function loadFamilyPacks(): Promise<FamilyPackBytes[]> {
       return format ? { bytes: buf, name: "Starter pack", format } : null;
     })
     .catch(() => null);
-  const basePack = customFamilyPack ?? await defaultFamilyPack;
+  return customFamilyPack ?? await defaultFamilyPack;
+}
+
+/**
+ * The packs to match against, base first: the user-loaded pack or the hosted starter pack
+ * (`sigs/family.bxfam`), then the overlays. Empty when there is no base pack, so builds without a
+ * pack stay quiet; missing or non-pack responses count as no pack.
+ */
+export async function loadFamilyPacks(): Promise<FamilyPackBytes[]> {
+  const basePack = await loadBaseFamilyPack();
   return basePack ? [basePack, ...overlayFamilyPacks].map(copy) : [];
 }
 
