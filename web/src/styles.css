@@ -280,6 +280,8 @@ h2 small { font-weight: 500; margin-left: 4px; }
 .warn ul { margin: 6px 0 0; padding-left: 18px; color: var(--muted); }
 .warn.packed { margin: 16px 0 0; padding: 10px 14px; border-radius: 10px; background: var(--soft); }
 .warn.packed summary { font-weight: 600; }
+.warn.packed.quiet { color: var(--muted); padding: 6px 12px; }
+.warn.packed.quiet summary { font-weight: 500; }
 .file-drop-overlay { position: fixed; inset: 0; background: color-mix(in srgb, var(--bg) 85%, transparent); backdrop-filter: blur(6px); display: grid; place-items: center; font-size: 18px; font-weight: 600; border: 2px dashed var(--accent); margin: 12px; border-radius: 18px; pointer-events: none; }
 
 .navbtns { display: flex; gap: 6px; }

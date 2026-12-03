@@ -1,7 +1,7 @@
 import { NATIVE } from "../engine/assets";
 import { downloadProgress } from "../analysisProgress";
 import type { Analysis } from "../types";
-import { packingSentence } from "../packing";
+import { packingAffectsCode, packingSentence } from "../packing";
 
 /** Downloading happens first; capabilities and decompilation then run side by side, each with its own progress. */
 export function ProgressCard({ a }: { a: Analysis }) {
@@ -48,14 +48,15 @@ export function TooLarge({ message, whole }: { message: string; whole: boolean }
   );
 }
 
-export function PackedNotice({ a }: { a: Analysis }) {
-  if (!a.packed) return a.fileWarnings?.length ? (
+/** `aboveCode` keeps the banner off function views unless the packing changes what the code means. */
+export function PackedNotice({ a, aboveCode = false }: { a: Analysis; aboveCode?: boolean }) {
+  if (!a.packed || (aboveCode && !packingAffectsCode(a.packed))) return a.fileWarnings?.length ? (
     <details className="warn"><summary>File analysis warnings</summary>
       <ul>{a.fileWarnings.map((warning, i) => <li key={i}>{warning}</li>)}</ul>
     </details>
   ) : null;
   return (
-    <details className="warn packed">
+    <details className={"warn packed" + (packingAffectsCode(a.packed) ? "" : " quiet")}>
       <summary>{packingSentence(a.packed)}</summary>
       <ul>{a.packed.evidence.map((e, i) => <li key={i}>{e}</li>)}</ul>
       {!!a.fileWarnings?.length && <ul>{a.fileWarnings.map((warning, i) => <li key={i}>{warning}</li>)}</ul>}
