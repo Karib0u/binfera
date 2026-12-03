@@ -125,7 +125,7 @@ export function FirstLook({ a, image, indicators, caps, onPick, onFile, onImport
     const whole = entropyOf(image.bytes, 0, image.bytes.length, 1 << 18);
     if (a.packed) out.push({
       label: "Packing",
-      tone: a.packed.kind === "bundler_installer" ? undefined : "warn",
+      tone: a.packed.kind && a.packed.kind !== "packed_in_place" ? undefined : "warn",
       value: packingLabel(a.packed),
       go: onFile,
     });

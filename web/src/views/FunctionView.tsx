@@ -356,7 +356,7 @@ export function FunctionView({ a, address, rules, origin, resolve, onGoto, calle
               {f?.text && (
                 <>
                   {!mobile && <div className="c-tools"><button onClick={copy} title="Copy the decompiled C, with your names">{copied ? "Copied" : "Copy C"}</button><button aria-pressed={wrap} onClick={() => setWrap((w) => !w)} title="Wrap long lines">Wrap</button></div>}
-                  <PackedNotice a={a} />
+                  <PackedNotice a={a} aboveCode />
                   {(f.incomplete || (f.warnings?.length ?? 0) > 0) && (
                     <FunctionWarnings f={f} onShowAsm={mobile ? showMobileAsm : onShowAsm} />
                   )}

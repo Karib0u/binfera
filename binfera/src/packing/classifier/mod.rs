@@ -81,10 +81,10 @@ pub(super) fn detect(bytes: &[u8]) -> Option<Packing> {
             PackingKind::StagerEmbedded => {
                 location = features.dense_location.map(location_name);
                 evidence.push(format!(
-                    "{}, .text {}, dense span {}",
-                    location.as_deref().unwrap_or("data"),
-                    entropy_text(features.value(Feature::TextEntropy)),
+                    "High-entropy data in {} ({} bits per byte); code in .text is {}",
+                    location.as_deref().unwrap_or("a data region"),
                     entropy_text(features.value(Feature::DenseSpanEntropy)),
+                    entropy_text(features.value(Feature::TextEntropy)),
                 ));
                 if features.value(Feature::LoaderOnly) != 0 {
                     evidence.push("Sparse imports include dynamic loading and memory APIs".into());
