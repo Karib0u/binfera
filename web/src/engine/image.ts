@@ -32,6 +32,16 @@ export interface FileDetails {
   resources: Resource[]; versionInfo: Property[]; manifest?: string; signatures: Signature[];
 }
 
+/** A stack string as Rust's `image_info` reports it. */
+export interface RawStackString {
+  value: string;
+  encoding: "ascii" | "utf16";
+  kind: "stack" | "stack_xmm_xor";
+  address: number;
+  func_addr?: number;
+  pieces: { code_span: { start: number; end: number }; rdata_span?: { start: number; end: number }; xor_key?: number }[];
+}
+
 export interface ImageMetadata {
   shellcode?: { ambiguous: boolean; x86Score: number; x64Score: number; os: "windows" | "linux" | null; evidence: string[] };
   format: string;
@@ -48,6 +58,8 @@ export interface ImageMetadata {
   exports: ExportEntry[];
   /** Absent only in metadata from an engine older than this page. */
   details?: FileDetails;
+  /** Strings the code builds on the stack; absent when there are none. */
+  stackStrings?: RawStackString[];
 }
 
 /** Raw input bytes and presentation helpers over the engine's address mappings. */

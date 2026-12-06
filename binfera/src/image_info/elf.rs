@@ -45,6 +45,7 @@ pub(super) fn inspect(bytes: &[u8]) -> Result<ImageInfo, ImageError> {
             exports: Vec::new(),
             details: FileDetails::default(),
             shellcode: None,
+            stack_strings: Vec::new(),
         }
     };
     info.ptr_size = if elf.is_64 { 8 } else { 4 };

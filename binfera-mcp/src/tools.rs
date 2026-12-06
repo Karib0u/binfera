@@ -78,6 +78,30 @@ fn pack_display_name<'a>(
     origin?.trusted_symbol(address)
 }
 
+/// Provenance of a stack string with addresses in the hex form used elsewhere.
+fn stack_pieces(pieces: &Value) -> Value {
+    let span = |v: &Value| {
+        Some(json!({"start": hex(v["start"].as_u64()?), "end": hex(v["end"].as_u64()?)}))
+    };
+    Value::Array(
+        pieces
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|p| {
+                let mut out = json!({"code_span": span(&p["code_span"])});
+                if let Some(rdata) = span(&p["rdata_span"]) {
+                    out["rdata_span"] = rdata;
+                }
+                if let Some(key) = p["xor_key"].as_u64() {
+                    out["xor_key"] = json!(format!("0x{key:02x}"));
+                }
+                out
+            })
+            .collect(),
+    )
+}
+
 fn function_label(
     index: &crate::engine::Index,
     names: &HashMap<u64, String>,
@@ -793,6 +817,18 @@ impl Tools {
             })
             .take(25)
             .collect();
+        // Strings this function builds on the stack, with the code that writes them.
+        let stack_strings: Vec<Value> = image
+            .stack_strings()
+            .iter()
+            .filter(|s| index.owner(s.address).is_some_and(|f| f.address == address))
+            .take(25)
+            .map(|s| {
+                let tag = s.stack.as_ref().map_or("stack", |o| o.tag);
+                let pieces = s.stack.as_ref().map(|o| stack_pieces(&o.pieces)).unwrap_or(Value::Null);
+                json!({"address": hex(s.address), "value": s.value.chars().take(160).collect::<String>(), "encoding": s.encoding, "tag": tag, "pieces": pieces})
+            })
+            .collect();
         let pack_name = pack_display_name(origin.as_deref(), &names, address, &entry.name);
 
         self.store.mark_examined(&sha, &key).map_err(project_err)?;
@@ -809,6 +845,7 @@ impl Tools {
             "callers": callers.iter().take(25).map(|a| label(*a)).collect::<Vec<_>>(),
             "caller_count": callers.len(),
             "strings": strings,
+            "stack_strings": stack_strings,
             "data_reference_count": entry.data_refs.len(),
             "comments": comments,
             "resolved_api_hashes": record["resolved_api_hashes"].as_array().map(Vec::as_slice).unwrap_or_default(),
@@ -914,15 +951,27 @@ impl Tools {
                     {
                         continue;
                     }
-                    let users: Vec<Value> = index
-                        .refs_to
-                        .get(&s.address)
-                        .into_iter()
-                        .flatten()
-                        .take(10)
-                        .map(|a| label(*a))
-                        .collect();
+                    // A stack string is "referenced" by the function that builds it.
+                    let users: Vec<Value> = match &s.stack {
+                        Some(_) => index
+                            .owner(s.address)
+                            .map(|f| label(f.address))
+                            .into_iter()
+                            .collect(),
+                        None => index
+                            .refs_to
+                            .get(&s.address)
+                            .into_iter()
+                            .flatten()
+                            .take(10)
+                            .map(|a| label(*a))
+                            .collect(),
+                    };
                     let mut row = json!({"kind": "string", "address": hex(s.address), "value": s.value.chars().take(200).collect::<String>(), "encoding": s.encoding, "referenced_by": users});
+                    if let Some(stack) = &s.stack {
+                        row["tag"] = json!(stack.tag);
+                        row["pieces"] = stack_pieces(&stack.pieces);
+                    }
                     if let Some(string_origin) = string_origin {
                         row["origin"] = json!(string_origin);
                     }
@@ -1263,9 +1312,9 @@ impl Handler for Tools {
              "inputSchema": schema(json!({"project_id":project,"search":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}}), &["project_id"])},
             {"name":"list_functions","description":"Recovered functions with current names and a starred boolean, paginated (limit <= 200). filter: all | undocumented (not yet annotated; excludes trusted, library and symbol-named functions) | documented | library | unexamined. origin: all | malware | shared | unique | trusted. Unnamed Trusted functions show the pack's trusted symbol as name, marked name_source: pack_trusted. sort: address | importance (learned recovery score with up to three positive feature contributions, updated after capa) | bottom_up (callees before callers, so names build on each other). Importance is available with the native inventory. Graph metrics become available with the full index.",
              "inputSchema": schema(json!({"project_id":project,"filter":{"type":"string"},"origin":{"type":"string","enum":["all","malware","shared","unique","trusted"]},"sort":{"type":"string","enum":["address","importance","bottom_up"]},"search":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}}), &["project_id"])},
-            {"name":"get_function","description":"Pseudocode (with your annotations applied), referenced strings, callers, callees, resolved API hashes, comments, warnings and code origin when available. Long bodies are paged with offset/max_chars. include_assembly=true adds the instruction list (address and text, paged with assembly_offset/assembly_limit), which is where instruction comments attach. Reading a function marks it examined. Strings carry their String Reuse origin when known; hide_trusted drops Trusted strings. An unnamed Trusted function uses the pack's trusted symbol as name, marked name_source: pack_trusted. Caller information becomes available when the full analysis is ready.",
+            {"name":"get_function","description":"Pseudocode (with your annotations applied), referenced strings, strings the function builds on the stack (stack_strings), callers, callees, resolved API hashes, comments, warnings and code origin when available. Long bodies are paged with offset/max_chars. include_assembly=true adds the instruction list (address and text, paged with assembly_offset/assembly_limit), which is where instruction comments attach. Reading a function marks it examined. Strings carry their String Reuse origin when known; hide_trusted drops Trusted strings. An unnamed Trusted function uses the pack's trusted symbol as name, marked name_source: pack_trusted. Caller information becomes available when the full analysis is ready.",
              "inputSchema": schema(json!({"project_id":project,"address":address,"offset":{"type":"integer"},"max_chars":{"type":"integer"},"hide_trusted":{"type":"boolean"},"include_assembly":{"type":"boolean"},"assembly_offset":{"type":"integer"},"assembly_limit":{"type":"integer"}}), &["project_id","address"])},
-            {"name":"search_symbols","description":"Case-insensitive substring search across function names (current and original), imports, exports and strings. Strings and imports list the functions that reference them, which is the fastest way to find the code behind an interesting string or API. kinds: any of function, import, export, string. String results carry their String Reuse origin when a pack has string data; string_origin (all | malware | shared | unique | trusted) filters them and hide_trusted drops Trusted strings.",
+            {"name":"search_symbols","description":"Case-insensitive substring search across function names (current and original), imports, exports and strings. Strings and imports list the functions that reference them, which is the fastest way to find the code behind an interesting string or API. Strings include those the code builds on the stack (tag stack, or stack_xmm_xor when SSE XOR-decoded from data), with the code_span, rdata_span and xor_key of each piece; their referenced_by is the function that builds them. kinds: any of function, import, export, string. String results carry their String Reuse origin when a pack has string data; string_origin (all | malware | shared | unique | trusted) filters them and hide_trusted drops Trusted strings.",
              "inputSchema": schema(json!({"project_id":project,"query":{"type":"string"},"kinds":{"type":"array","items":{"type":"string","enum":["function","import","export","string"]}},"string_origin":{"type":"string","enum":["all","malware","shared","unique","trusted"]},"hide_trusted":{"type":"boolean"},"offset":{"type":"integer"},"limit":{"type":"integer"}}), &["project_id","query"])},
             {"name":"get_references","description":"Callers and callees of a function.",
              "inputSchema": schema(json!({"project_id":project,"address":address}), &["project_id","address"])},

@@ -130,7 +130,7 @@ flowchart LR
     D --> UI
 ```
 
-The browser first runs `--image-info` in a short-lived worker. It returns pointer width, byte order, entry point, sections, imports, exports, file details and the Function ID pack to load. TypeScript wraps those mappings for navigation and scans display strings against them; it has no PE, ELF or Mach-O parser of its own. Capability and decompilation workers then run independently, within the memory limits and shard policy.
+The browser first runs `--image-info` in a short-lived worker. It returns pointer width, byte order, entry point, sections, imports, exports, file details, stack strings and the Function ID pack to load. TypeScript wraps those mappings for navigation and scans display strings against them; it has no PE, ELF or Mach-O parser of its own. Capability and decompilation workers then run independently, within the memory limits and shard policy.
 
 ### Image metadata
 

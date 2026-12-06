@@ -5,6 +5,7 @@
 use serde::Serialize;
 
 use crate::extract::image::{Architecture, ImageError, LoadedImage, MappedSection};
+use crate::extract::stackstr::{self, StackString};
 use crate::packing::{self, Packing};
 
 mod details;
@@ -39,6 +40,10 @@ pub struct ImageInfo {
     pub details: FileDetails,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shellcode: Option<ShellcodeInfo>,
+    /// Strings built on the stack by the code, recovered statically
+    /// (see [`crate::extract::stackstr`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stack_strings: Vec<StackString>,
 }
 
 #[derive(Debug, Serialize)]
@@ -154,6 +159,7 @@ fn from_image(bytes: &[u8], image: &LoadedImage, offset: u64) -> ImageInfo {
         exports: Vec::new(),
         details: FileDetails::default(),
         shellcode: None,
+        stack_strings: stackstr::recover(image),
     }
 }
 

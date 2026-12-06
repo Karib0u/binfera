@@ -4,7 +4,7 @@ import type { Analysis, DecompiledFunction, FamilyReport, Packing, ResolvedApiHa
 import { addFamilyOverlay, loadAssets, loadEngine, loadEngineId, loadFamilyPacks, NATIVE, pickNativeFamilyOverlay, pickNativeFamilyPack, removeFamilyOverlay, removeNativeFamilyOverlay, setCustomFamilyPack, winApiFor } from "./engine/assets";
 import { summarizeCapa } from "./engine/capa";
 import { EngineError, runEngine, TOO_LARGE } from "./engine/run";
-import { extractStrings } from "./engine/strings";
+import { extractStrings, stackStrings } from "./engine/strings";
 import { createImage, type ImageMetadata } from "./engine/image";
 import { digest, readResults, writeResults, forgetResults } from "./engine/resultCache";
 import type { RawCodeOptions } from "./engine/engine.worker";
@@ -146,6 +146,7 @@ export async function analyze(file: File, onUpdate: (a: Analysis) => void, signa
     a.fileWarnings = info.warnings;
     if (info.packed !== undefined) a.packed = info.packed;
     ({ strings: a.strings, total: a.stringsTotal } = extractStrings(view, a.image));
+    a.stackStrings = stackStrings(info.stackStrings);
     flush();
   };
   if (!NATIVE) a.retryFunction = async (address) => {
@@ -324,6 +325,7 @@ export async function analyze(file: File, onUpdate: (a: Analysis) => void, signa
       a.entry = null;
       a.strings = [];
       a.stringsTotal = 0;
+      a.stackStrings = [];
       a.shellcode = undefined;
       a.resolved = undefined;
       a.resolved_api_hashes = undefined;

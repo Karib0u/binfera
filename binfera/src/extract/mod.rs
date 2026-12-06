@@ -17,6 +17,7 @@ pub mod helpers;
 pub mod loader;
 pub mod recovery;
 pub(crate) mod risc;
+pub mod stackstr;
 pub mod x86;
 
 pub use aarch64::{
