@@ -125,6 +125,43 @@ Both tools decompile with Ghidra's C++ core, so the difference measured here is 
     | osx.lockbit | Mach-O arm64 | 0.41 MB | 0.14 s | 9.2 s | 373 / 343 | 66× |
     | osx.insidiousgh0st | Mach-O arm64 | 5.67 MB | 1.45 s | 68.1 s | 5,136 / 5,136 | 47× |
 
+## Called as a provider
+
+How long a tool waits when it drives binfera, [Kuna](https://github.com/Noelo-Lab/kuna) or Ghidra headless as a subprocess, on the small fixtures in this repository. Unlike the comparison above, this is not a controlled benchmark: the machine was in ordinary desktop use. Each figure is a median of three, wall time including process start.
+
+| File | Size | Functions (binfera / Kuna / Ghidra) | Function list: binfera | Kuna | Ghidra | One function: binfera | Kuna | Whole program: binfera | Kuna | 11 questions: binfera | Kuna |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `i686.exe` (PE32 x86) | 5 KB | 3 / 3 / 3 | 0.07 s | 0.05 s | 5.79 s | 0.07 s | 0.06 s | 0.07 s | 0.06 s | 0.07 s | 0.54 s |
+| `rtti32.dll` (PE32 x86 DLL) | 4 KB | 21 / 23 / 20 | 0.07 s | 0.05 s | 6.56 s | 0.07 s | 0.06 s | 0.08 s | 0.07 s | 0.08 s | 0.54 s |
+| `demo.exe` (PE32+ x64) | 8 KB | 12 / 23 / 12 | 0.08 s | 0.07 s | 6.23 s | 0.14 s | 0.10 s | 0.72 s | 0.44 s | 0.58 s | 0.91 s |
+| `register_abi.exe` (Go, PE32+ x64) | 1,476 KB | 1,786 / 1,833 / 1,618 | 0.62 s | 0.09 s | 22.31 s | 2.00 s | 0.98 s | 20.36 s | 13.54 s | 2.73 s | 3.63 s |
+| `go.elf` (Go, ELF x86-64) | 1,847 KB | 1,483 / 1,483 / 1,483 | 0.45 s | 0.10 s | 17.32 s | 0.76 s | 0.59 s | 13.77 s | 10.57 s | 1.33 s | 3.21 s |
+| `rtti64.elf` (ELF x86-64 .so) | 10 KB | 25 / 30 / 34 | 0.08 s | 0.06 s | 4.85 s | 0.08 s | n/c | 0.09 s | 0.08 s | 0.09 s | n/c |
+| `classic-arm64` (Mach-O arm64) | 49 KB | 8 / 13 / 10 | 0.04 s | 0.06 s | 4.82 s | 0.05 s | 0.06 s | 0.05 s | 0.07 s | 0.05 s | 0.61 s |
+
+- **Function list:** binfera `--query functions`; Kuna `functions --json`; Ghidra `analyzeHeadless -import` with default auto-analysis (its time to an analysed program, JVM start-up included).
+- **One function:** the largest function, decompiled to JSON (`--decompile-function`, `kuna decompile --addr --json`).
+- **Whole program:** `--decompile-all --jobs 1`; `kuna decompile-all --json` with its defaults.
+- **11 questions:** the function list, the strings, then the disassembly, callees and decompiled C of the three largest functions. binfera answers them in one `--decompile-serve` session. Kuna has no session mode, so they are 11 commands (`functions`, `strings --no-xrefs`, `disassemble`, `xrefs --from --kind call`, `decompile`).
+- **n/c:** Kuna loads this shared object at a different base address, so the address asked did not exist in its view.
+- **Versions:** binfera `262d0a6`; Kuna 1.1016 (macos-arm64 release archive); Ghidra 12.2 on Temurin JDK 27.0.1.1. Apple M1 Max, macOS 27.2.1, 2026-12-06.
+
+Kuna lists functions and decompiles faster than binfera on the larger files. binfera answers a sequence of questions faster because one session analyses the file once.
+
+On Windows (Windows 11 Pro, a 6-vCPU VM on an AMD Ryzen 5 7640HS, Microsoft Defender on), binfera at the same commit:
+
+| File | Function list | 11 questions, one session | One function | Whole program (`--jobs 4`) |
+|---|---:|---:|---:|---:|
+| `i686.exe` | 0.08 s | 0.09 s | 0.08 s | 0.12 s |
+| `rtti32.dll` | 0.08 s | 0.09 s | 0.09 s | 0.14 s |
+| `demo.exe` | 0.10 s | 1.03 s | 0.21 s | 0.77 s |
+| `register_abi.exe` | 0.83 s | 8.48 s | 6.90 s | 16.20 s |
+| `go.elf` | 0.60 s | 2.43 s | 1.23 s | 9.10 s |
+| `rtti64.elf` | 0.10 s | 0.11 s | 0.10 s | 0.15 s |
+| `classic-arm64` | 0.08 s | 0.09 s | 0.09 s | 0.13 s |
+
+Raw results: [`provider-fixtures-…-macos`](https://github.com/Karib0u/binfera/blob/main/scripts/bench/results/provider-fixtures-binfera-262d0a6-kuna-1.1016-ghidra-12.2-macos-2026-12-06.jsonl), [`provider-session-…-macos`](https://github.com/Karib0u/binfera/blob/main/scripts/bench/results/provider-session-binfera-262d0a6-macos-2026-12-06.jsonl) and [`provider-session-…-windows`](https://github.com/Karib0u/binfera/blob/main/scripts/bench/results/provider-session-binfera-262d0a6-windows-2026-12-06.jsonl); scripts: `scripts/bench/provider_tri_bench.py`, `scripts/bench/provider_session_bench.py`.
+
 ## Speed against Binary Ninja Free
 
 **Binfera lists functions sooner on 16 of 20 files with stable inventories.** Seven of the 22 corpus files had stable inventories and at least 80% function-start overlap. Binfera was quicker on all seven.
