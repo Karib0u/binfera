@@ -397,6 +397,20 @@ pub(super) fn discover_flow(
                 });
                 break;
             }
+            // In x86/x64, `00 00` decodes as `add [eax/rax], al`. Falling into a
+            // zero-padded section tail would otherwise clone thousands of repeated
+            // zero instructions across every function view that reaches it.
+            if !direct_flow.compatibility
+                && analysis.image.architecture.is_x86()
+                && insn.bytes.as_slice() == [0x00, 0x00]
+                && analysis.image.bytes_at(address, 16) == Some(&[0u8; 16])
+            {
+                analysis.diagnostics.push(RecoveryDiagnostic {
+                    address,
+                    message: "stopped recovery at zero-padding slide".to_string(),
+                });
+                break;
+            }
             super::super::super::risc::record_arm_context(&mut analysis.image, &insn);
             let mut next = insn.next_address;
             let mut control_address = address;
