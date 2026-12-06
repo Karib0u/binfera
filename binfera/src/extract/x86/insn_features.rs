@@ -995,6 +995,8 @@ mod tests {
                 instructions,
                 code_xrefs: BTreeMap::new(),
                 data_xrefs: BTreeMap::new(),
+                code_xrefs_from: BTreeMap::new(),
+                data_xrefs_from: BTreeMap::new(),
                 callers: BTreeMap::new(),
                 callees: BTreeMap::new(),
                 diagnostics: Vec::new(),

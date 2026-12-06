@@ -208,6 +208,10 @@ pub struct Analysis {
     pub instructions: BTreeMap<u64, DecodedInstruction>,
     pub code_xrefs: BTreeMap<u64, Vec<u64>>,
     pub data_xrefs: BTreeMap<u64, Vec<u64>>,
+    #[cfg_attr(feature = "decompiler", serde(skip))]
+    pub(crate) code_xrefs_from: BTreeMap<u64, Vec<u64>>,
+    #[cfg_attr(feature = "decompiler", serde(skip))]
+    pub(crate) data_xrefs_from: BTreeMap<u64, Vec<u64>>,
     pub callers: BTreeMap<u64, BTreeSet<u64>>,
     pub callees: BTreeMap<u64, BTreeSet<u64>>,
     pub diagnostics: Vec<RecoveryDiagnostic>,
@@ -235,6 +239,49 @@ pub struct Analysis {
 }
 
 impl Analysis {
+    pub(crate) fn add_code_xref(&mut self, target: u64, source: u64) {
+        push_xref(&mut self.code_xrefs, target, source);
+        push_xref(&mut self.code_xrefs_from, source, target);
+    }
+
+    pub(crate) fn add_data_xref(&mut self, target: u64, source: u64) {
+        push_xref(&mut self.data_xrefs, target, source);
+        push_xref(&mut self.data_xrefs_from, source, target);
+    }
+
+    pub(crate) fn remove_code_xref(&mut self, source: u64, target: u64) {
+        if let Some(sources) = self.code_xrefs.get_mut(&target) {
+            sources.retain(|address| *address != source);
+            if sources.is_empty() {
+                self.code_xrefs.remove(&target);
+            }
+        }
+        if let Some(targets) = self.code_xrefs_from.get_mut(&source) {
+            targets.retain(|address| *address != target);
+            if targets.is_empty() {
+                self.code_xrefs_from.remove(&source);
+            }
+        }
+    }
+
+    pub(crate) fn remove_code_xrefs_from(&mut self, source: u64) {
+        if let Some(targets) = self.code_xrefs_from.remove(&source) {
+            for target in targets {
+                if let Some(sources) = self.code_xrefs.get_mut(&target) {
+                    sources.retain(|address| *address != source);
+                    if sources.is_empty() {
+                        self.code_xrefs.remove(&target);
+                    }
+                }
+            }
+        } else {
+            for sources in self.code_xrefs.values_mut() {
+                sources.retain(|address| *address != source);
+            }
+            self.code_xrefs.retain(|_, sources| !sources.is_empty());
+        }
+    }
+
     /// Port of `VivWorkspace.isNoReturnVa` (`vivisect/__init__.py:521-527`):
     /// an address is no-return if it is a registered no-return VA *or* the
     /// site of a suppressed no-return call.
@@ -243,7 +290,44 @@ impl Analysis {
     }
 }
 
-type DecodeCache = HashMap<(u64, bool), Result<DecodedInstruction, String>>;
+#[derive(Default)]
+struct FxHasher(u64);
+
+impl std::hash::Hasher for FxHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(byte)).wrapping_mul(0x517cc1b727220a95);
+        }
+    }
+
+    #[inline]
+    fn write_u64(&mut self, value: u64) {
+        self.0 = (self.0.rotate_left(5) ^ value).wrapping_mul(0x517cc1b727220a95);
+    }
+
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct FxBuildHasher;
+
+impl std::hash::BuildHasher for FxBuildHasher {
+    type Hasher = FxHasher;
+
+    #[inline]
+    fn build_hasher(&self) -> Self::Hasher {
+        FxHasher(0)
+    }
+}
+
+type FxHashSet<T> = HashSet<T, FxBuildHasher>;
+type FxHashMap<K, V> = HashMap<K, V, FxBuildHasher>;
+
+type DecodeCache = FxHashMap<(u64, bool), Result<DecodedInstruction, String>>;
 
 #[derive(Default)]
 struct DirectFlowGraph {
@@ -253,7 +337,7 @@ struct DirectFlowGraph {
     compatibility: bool,
     flirt: Option<super::flirt::Discovery>,
     known_noreturn: BTreeSet<u64>,
-    successors: BTreeMap<u64, Vec<Edge>>,
+    successors: FxHashMap<u64, Vec<Edge>>,
     /// Decoded instruction cache reused across native no-return fixpoint passes so
     /// Capstone / disarm64 / iced-x86 do not re-decode the entire image on every pass.
     decode_cache: DecodeCache,
@@ -266,9 +350,9 @@ struct DirectFlowGraph {
     /// Functions created while walking otherwise unclaimed import-call fragments.
     import_functions: BTreeSet<u64>,
     pending_table_locations: Vec<(u64, usize)>,
-    /// Native PE recovery: every function entry, known before the views are built. A direct
+    /// Native recovery: every function entry, known before the views are built. A direct
     /// `jmp` to another entry is a tail call, so a view ends there as Ghidra's does.
-    function_entries: BTreeSet<u64>,
+    function_entries: FxHashSet<u64>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -560,6 +644,8 @@ fn analyze_seeded_image_with_signatures(
         instructions: BTreeMap::new(),
         code_xrefs: BTreeMap::new(),
         data_xrefs: BTreeMap::new(),
+        code_xrefs_from: BTreeMap::new(),
+        data_xrefs_from: BTreeMap::new(),
         callers: BTreeMap::new(),
         callees: BTreeMap::new(),
         diagnostics,
@@ -577,7 +663,7 @@ fn analyze_seeded_image_with_signatures(
     // until it stops growing. Suppressing a fallthrough only ever *removes*
     // edges, so the set is monotonic and the loop terminates.
     let mut noreturn = noreturn_seed.clone();
-    let mut decode_cache = DecodeCache::new();
+    let mut decode_cache = DecodeCache::with_hasher(FxBuildHasher);
     for pass in 0..noreturn::MAX_PASSES {
         if pass > 0 {
             analysis.seeds.clone_from(&base_seeds);
@@ -591,6 +677,8 @@ fn analyze_seeded_image_with_signatures(
             analysis.instructions.clear();
             analysis.code_xrefs.clear();
             analysis.data_xrefs.clear();
+            analysis.code_xrefs_from.clear();
+            analysis.data_xrefs_from.clear();
             analysis.noreturn_calls.clear();
         }
         let is_last_pass = pass.saturating_add(1) == noreturn::MAX_PASSES;
@@ -1023,12 +1111,14 @@ fn recover_functions(
     }
     analysis.functions.clear();
     if !direct_flow.compatibility {
-        direct_flow.function_entries = function_starts.clone();
+        direct_flow.function_entries = function_starts.iter().copied().collect();
+        let flow_index = FlowIndex::new(analysis);
         if !is_last_pass {
             let seed = noreturn::seed_addresses(&analysis.image);
             let next = propagate_noreturn_from_flow(
                 analysis,
                 &direct_flow,
+                &flow_index,
                 &function_starts,
                 &isolated_starts,
                 &seed,
@@ -1039,32 +1129,61 @@ fn recover_functions(
                 return Ok(next);
             }
         }
-    }
-    for start in function_starts {
-        if direct_flow.delayed_functions.contains(&start) {
-            continue;
-        }
-        let function = match build_function_view(
-            analysis,
-            &direct_flow,
-            start,
-            isolated_starts.contains(&start),
-        ) {
-            Ok(function) => function,
-            // A function whose reachable set is past the budget is dropped
-            // rather than truncated: a partial view would invent an extent
-            // neither backend has, and rules evaluated at function scope would
-            // see an arbitrary prefix of it. The diagnostic keeps it visible.
-            Err(RecoveryError::Limit(message)) => {
-                analysis.diagnostics.push(RecoveryDiagnostic {
-                    address: start,
-                    message: format!("dropped oversized function: {message}"),
-                });
+        let mut built_functions = Vec::with_capacity(function_starts.len());
+        let mut oversized = Vec::new();
+        for start in function_starts {
+            if direct_flow.delayed_functions.contains(&start) {
                 continue;
             }
-            Err(error) => return Err(error),
-        };
-        analysis.functions.insert(start, function);
+            match build_function_view_indexed(
+                analysis,
+                &direct_flow,
+                Some(&flow_index),
+                start,
+                isolated_starts.contains(&start),
+            ) {
+                Ok(function) => built_functions.push((start, function)),
+                Err(RecoveryError::Limit(message)) => oversized.push((start, message)),
+                Err(error) => return Err(error),
+            }
+        }
+        drop(flow_index);
+        for (start, function) in built_functions {
+            analysis.functions.insert(start, function);
+        }
+        for (start, message) in oversized {
+            analysis.diagnostics.push(RecoveryDiagnostic {
+                address: start,
+                message: format!("dropped oversized function: {message}"),
+            });
+        }
+    } else {
+        for start in function_starts {
+            if direct_flow.delayed_functions.contains(&start) {
+                continue;
+            }
+            let function = match build_function_view(
+                analysis,
+                &direct_flow,
+                start,
+                isolated_starts.contains(&start),
+            ) {
+                Ok(function) => function,
+                // A function whose reachable set is past the budget is dropped
+                // rather than truncated: a partial view would invent an extent
+                // neither backend has, and rules evaluated at function scope would
+                // see an arbitrary prefix of it. The diagnostic keeps it visible.
+                Err(RecoveryError::Limit(message)) => {
+                    analysis.diagnostics.push(RecoveryDiagnostic {
+                        address: start,
+                        message: format!("dropped oversized function: {message}"),
+                    });
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            analysis.functions.insert(start, function);
+        }
     }
     // Compatibility propagates no-return decisions as functions complete.
     // Native recovery uses the complete graph for its fixed point. Preserve
@@ -2720,7 +2839,7 @@ fn jump_table_targets_compat(
         }
         // _cb_branchtable records each reference before evaluating the
         // next entry. Subsequent candidate traces see that partial table.
-        push_xref(&mut analysis.code_xrefs, target, insn.address);
+        analysis.add_code_xref(target, insn.address);
         targets.push(target);
     }
     let mut seen = BTreeSet::new();
@@ -2801,15 +2920,10 @@ pub(crate) fn read_pointer(image: &LoadedImage, address: u64) -> Option<u64> {
 }
 
 fn remove_code_reference(analysis: &mut Analysis, source: u64, target: u64) {
-    if let Some(sources) = analysis.code_xrefs.get_mut(&target) {
-        sources.retain(|address| *address != source);
-        if sources.is_empty() {
-            analysis.code_xrefs.remove(&target);
-        }
-    }
+    analysis.remove_code_xref(source, target);
 }
 
-fn push_xref(index: &mut BTreeMap<u64, Vec<u64>>, target: u64, source: u64) {
+pub(super) fn push_xref(index: &mut BTreeMap<u64, Vec<u64>>, target: u64, source: u64) {
     let sources = index.entry(target).or_default();
     if !sources.contains(&source) {
         sources.push(source);

@@ -30,10 +30,7 @@ pub(super) fn prepare_function_code(
                     {
                         analysis.instructions.remove(&opcode);
                         pointers.remove_pointer_reference(pointer);
-                        for sources in analysis.code_xrefs.values_mut() {
-                            sources.retain(|source| *source != pointer);
-                        }
-                        analysis.code_xrefs.retain(|_, sources| !sources.is_empty());
+                        analysis.remove_code_xrefs_from(pointer);
                         analysis.diagnostics.push(RecoveryDiagnostic {
                             address,
                             message: format!(
@@ -83,31 +80,179 @@ pub(super) fn prepare_function_code(
     None
 }
 
-fn collect_reachable(
+pub(super) struct FlowIndex<'a> {
+    instructions: FxHashMap<u64, &'a DecodedInstruction>,
+    fallthrough_barriers: FxHashSet<u64>,
+    code_xref_targets: FxHashSet<u64>,
+}
+
+impl<'a> FlowIndex<'a> {
+    pub(super) fn new(analysis: &'a Analysis) -> Self {
+        let mut instructions =
+            FxHashMap::with_capacity_and_hasher(analysis.instructions.len(), FxBuildHasher);
+        for (&address, insn) in &analysis.instructions {
+            instructions.insert(address, insn);
+        }
+        let mut fallthrough_barriers = FxHashSet::with_hasher(FxBuildHasher);
+        for (&address, kinds) in &analysis.seeds {
+            if kinds.contains(&SeedKind::Unwind)
+                || kinds.contains(&SeedKind::EhFrame)
+                || kinds.contains(&SeedKind::ArmExidx)
+                || kinds.contains(&SeedKind::Symbol)
+                || kinds.contains(&SeedKind::MachoFunctionStarts)
+            {
+                fallthrough_barriers.insert(address);
+            }
+        }
+        let mut code_xref_targets =
+            FxHashSet::with_capacity_and_hasher(analysis.code_xrefs.len(), FxBuildHasher);
+        code_xref_targets.extend(analysis.code_xrefs.keys().copied());
+        Self {
+            instructions,
+            fallthrough_barriers,
+            code_xref_targets,
+        }
+    }
+}
+
+#[inline]
+fn get_insn<'a>(
+    analysis: &'a Analysis,
+    index: Option<&FlowIndex<'a>>,
+    address: u64,
+) -> Option<&'a DecodedInstruction> {
+    if let Some(index) = index {
+        index.instructions.get(&address).copied()
+    } else {
+        analysis.instructions.get(&address)
+    }
+}
+
+#[inline]
+fn is_fallthrough_barrier(
+    analysis: &Analysis,
+    index: Option<&FlowIndex<'_>>,
+    address: u64,
+) -> bool {
+    if let Some(index) = index {
+        index.fallthrough_barriers.contains(&address)
+    } else {
+        analysis.seeds.get(&address).is_some_and(|kinds| {
+            kinds.contains(&SeedKind::Unwind)
+                || kinds.contains(&SeedKind::EhFrame)
+                || kinds.contains(&SeedKind::ArmExidx)
+                || kinds.contains(&SeedKind::Symbol)
+                || kinds.contains(&SeedKind::MachoFunctionStarts)
+        })
+    }
+}
+
+#[inline]
+fn is_code_xref_target(analysis: &Analysis, index: Option<&FlowIndex<'_>>, address: u64) -> bool {
+    if let Some(index) = index {
+        index.code_xref_targets.contains(&address)
+    } else {
+        analysis.code_xrefs.contains_key(&address)
+    }
+}
+
+#[inline]
+fn controlling_instruction_fast<'a>(
+    analysis: &'a Analysis,
+    index: Option<&FlowIndex<'a>>,
+    insn: &'a DecodedInstruction,
+) -> &'a DecodedInstruction {
+    if !matches!(
+        analysis.image.architecture,
+        Architecture::Mips | Architecture::MipsBe
+    ) {
+        return insn;
+    }
+    get_insn(analysis, index, insn.address.saturating_sub(4))
+        .filter(|previous| {
+            previous.risc().is_some_and(|r| r.delay) && previous.next_address == insn.address
+        })
+        .unwrap_or(insn)
+}
+
+#[inline]
+fn native_terminator_fast(
+    analysis: &Analysis,
+    index: Option<&FlowIndex<'_>>,
+    insn: &DecodedInstruction,
+) -> bool {
+    let control = controlling_instruction_fast(analysis, index, insn);
+    if control.address != insn.address {
+        is_block_terminator(control.flow) || analysis.noreturn_calls.contains(&control.address)
+    } else if let Some(risc) = insn.risc() {
+        risc.likely || (is_block_terminator(insn.flow) && !risc.delay)
+    } else {
+        is_block_terminator(insn.flow)
+    }
+}
+
+#[inline]
+fn is_suppressed_by_extra(
+    analysis: &Analysis,
+    index: Option<&FlowIndex<'_>>,
+    insn: &DecodedInstruction,
+    extra_noreturn: &FxHashSet<u64>,
+) -> bool {
+    if extra_noreturn.is_empty() {
+        return false;
+    }
+    if insn.risc().is_some_and(|r| r.delay) {
+        return false;
+    }
+    let control = controlling_instruction_fast(analysis, index, insn);
+    control.flow == Flow::Call
+        && control
+            .direct_target
+            .is_some_and(|target| target != insn.next_address && extra_noreturn.contains(&target))
+}
+
+fn collect_reachable_with(
     analysis: &Analysis,
     direct_flow: &DirectFlowGraph,
+    index: Option<&FlowIndex<'_>>,
     start: u64,
     isolate_start: bool,
-) -> Result<HashSet<u64>, RecoveryError> {
-    let mut reachable = HashSet::new();
-    let mut pending = VecDeque::from([start]);
-    while let Some(address) = pending.pop_front() {
-        if !analysis.instructions.contains_key(&address) || !reachable.insert(address) {
-            continue;
-        }
-        if reachable.len() > MAX_INSNS_PER_FUNCTION {
-            return Err(RecoveryError::Limit(format!(
-                "function {start:#x} exceeds {MAX_INSNS_PER_FUNCTION} instructions"
-            )));
-        }
-        if !isolate_start {
-            let Some(edges) = direct_flow.successors.get(&address) else {
-                continue;
+    extra_noreturn: &FxHashSet<u64>,
+) -> Result<FxHashSet<u64>, RecoveryError> {
+    let mut reachable = FxHashSet::with_hasher(FxBuildHasher);
+    let mut pending = vec![start];
+    let check_tail_jump = direct_flow.function_entries.len() > 1;
+    let has_extra = !extra_noreturn.is_empty();
+    while let Some(mut address) = pending.pop() {
+        loop {
+            if reachable.contains(&address) {
+                break;
+            }
+            let Some(insn) = get_insn(analysis, index, address) else {
+                break;
             };
-            let tail_jump = direct_flow.function_entries.len() > 1
-                && analysis.instructions.get(&address).is_some_and(|insn| {
-                    controlling_instruction(analysis, insn).flow == Flow::UnconditionalBranch
-                });
+            reachable.insert(address);
+            if reachable.len() > MAX_INSNS_PER_FUNCTION {
+                return Err(RecoveryError::Limit(format!(
+                    "function {start:#x} exceeds {MAX_INSNS_PER_FUNCTION} instructions"
+                )));
+            }
+            if isolate_start {
+                break;
+            }
+            if has_extra && is_suppressed_by_extra(analysis, index, insn, extra_noreturn) {
+                break;
+            }
+            let Some(edges) = direct_flow.successors.get(&address) else {
+                break;
+            };
+            if edges.is_empty() {
+                break;
+            }
+            let tail_jump = check_tail_jump
+                && controlling_instruction_fast(analysis, index, insn).flow
+                    == Flow::UnconditionalBranch;
+            let mut next_inline: Option<u64> = None;
             for edge in edges {
                 if tail_jump
                     && edge.target != start
@@ -121,95 +266,97 @@ fn collect_reachable(
                 // or chained code.
                 if edge.kind == EdgeKind::Fallthrough
                     && edge.target != start
-                    && analysis.seeds.get(&edge.target).is_some_and(|kinds| {
-                        kinds.contains(&SeedKind::Unwind)
-                            || kinds.contains(&SeedKind::EhFrame)
-                            || kinds.contains(&SeedKind::ArmExidx)
-                            || kinds.contains(&SeedKind::Symbol)
-                            || kinds.contains(&SeedKind::MachoFunctionStarts)
-                    })
+                    && is_fallthrough_barrier(analysis, index, edge.target)
                 {
                     continue;
                 }
-                pending.push_back(edge.target);
+                if !reachable.contains(&edge.target) {
+                    if next_inline.is_none() {
+                        next_inline = Some(edge.target);
+                    } else {
+                        pending.push(edge.target);
+                    }
+                }
             }
+            let Some(next_addr) = next_inline else {
+                break;
+            };
+            address = next_addr;
         }
     }
     Ok(reachable)
 }
 
-/// Compute the next no-return set directly from `DirectFlowGraph` without materializing
-/// `Vec<BasicBlock>` or cloning instructions. Matches `noreturn::propagate` exactly so
-/// intermediate fixpoint passes can skip `build_function_view`.
-pub(super) fn propagate_noreturn_from_flow(
-    analysis: &Analysis,
-    direct_flow: &DirectFlowGraph,
-    function_starts: &BTreeSet<u64>,
-    isolated_starts: &BTreeSet<u64>,
-    seed: &BTreeSet<u64>,
+struct NoreturnFlowEval<'a> {
+    analysis: &'a Analysis,
+    direct_flow: &'a DirectFlowGraph,
+    index: &'a FlowIndex<'a>,
+    seed: &'a BTreeSet<u64>,
     backend: RecoveryBackend,
-) -> BTreeSet<u64> {
-    let mut result = seed.clone();
-    for &start in function_starts {
-        if direct_flow.delayed_functions.contains(&start) {
-            continue;
-        }
-        let Ok(reachable) = collect_reachable(
-            analysis,
-            direct_flow,
+}
+
+impl<'a> NoreturnFlowEval<'a> {
+    fn is_noreturn(
+        &self,
+        start: u64,
+        reachable: &FxHashSet<u64>,
+        extra_noreturn: &FxHashSet<u64>,
+    ) -> bool {
+        if let Some(slot) = import_thunk_location_from_flow(
+            self.analysis,
+            self.direct_flow,
+            Some(self.index),
             start,
-            isolated_starts.contains(&start),
-        ) else {
-            continue;
-        };
-        if let Some(slot) =
-            import_thunk_location_from_flow(analysis, direct_flow, start, &reachable)
-        {
-            if seed.contains(&slot) {
-                result.insert(start);
-            }
-            continue;
+            reachable,
+        ) {
+            return self.seed.contains(&slot);
         }
-        if analysis
+        if self
+            .analysis
             .instructions
             .range(start.saturating_sub(14)..start)
             .any(|(_, insn)| insn.next_address > start)
         {
-            continue;
+            return false;
         }
-        let mut allows_return = false;
-        for &addr in &reachable {
-            let Some(insn) = analysis.instructions.get(&addr) else {
+        let has_extra = !extra_noreturn.is_empty();
+        for &addr in reachable {
+            let Some(insn) = get_insn(self.analysis, Some(self.index), addr) else {
                 continue;
             };
-            let has_internal_succ = direct_flow
-                .successors
-                .get(&addr)
-                .into_iter()
-                .flatten()
-                .any(|edge| reachable.contains(&edge.target))
-                || (!native_terminator(analysis, insn) && reachable.contains(&insn.next_address));
+            let suppressed_extra = has_extra
+                && is_suppressed_by_extra(self.analysis, Some(self.index), insn, extra_noreturn);
+            let has_internal_succ = !suppressed_extra
+                && (self
+                    .direct_flow
+                    .successors
+                    .get(&addr)
+                    .into_iter()
+                    .flatten()
+                    .any(|edge| reachable.contains(&edge.target))
+                    || (!native_terminator_fast(self.analysis, Some(self.index), insn)
+                        && reachable.contains(&insn.next_address)));
             if has_internal_succ {
                 continue;
             }
-            let control = controlling_instruction(analysis, insn);
-            if analysis.noreturn_calls.contains(&control.address) {
+            let control = controlling_instruction_fast(self.analysis, Some(self.index), insn);
+            if suppressed_extra || self.analysis.noreturn_calls.contains(&control.address) {
                 continue;
             }
             if matches!(control.flow, Flow::Next | Flow::Call | Flow::IndirectCall)
                 && insn.next_address != start
-                && analysis
+                && self
+                    .analysis
                     .seeds
                     .get(&insn.next_address)
                     .is_some_and(|kinds| kinds.contains(&SeedKind::Unwind))
             {
-                if backend == RecoveryBackend::Native
-                    && ends_in_call_then_padding_in_flow(analysis, &reachable, start, insn)
+                if self.backend == RecoveryBackend::Native
+                    && ends_in_call_then_padding_in_flow(self.analysis, reachable, start, insn)
                 {
                     continue;
                 }
-                allows_return = true;
-                break;
+                return false;
             }
             if matches!(
                 control.flow,
@@ -218,12 +365,114 @@ pub(super) fn propagate_noreturn_from_flow(
                     | Flow::ConditionalBranch
                     | Flow::IndirectBranch
             ) {
-                allows_return = true;
-                break;
+                return false;
             }
         }
-        if !allows_return {
-            result.insert(start);
+        true
+    }
+}
+
+/// Compute the next no-return set directly from `DirectFlowGraph` without materializing
+/// `Vec<BasicBlock>` or cloning instructions. Matches `noreturn::propagate` and propagates
+/// multi-hop callers in memory so multi-level no-return chains converge in two flow passes
+/// instead of re-running full discovery per hop.
+pub(super) fn propagate_noreturn_from_flow(
+    analysis: &Analysis,
+    direct_flow: &DirectFlowGraph,
+    index: &FlowIndex<'_>,
+    function_starts: &BTreeSet<u64>,
+    isolated_starts: &BTreeSet<u64>,
+    seed: &BTreeSet<u64>,
+    backend: RecoveryBackend,
+) -> BTreeSet<u64> {
+    let eval = NoreturnFlowEval {
+        analysis,
+        direct_flow,
+        index,
+        seed,
+        backend,
+    };
+    let mut result = seed.clone();
+    let mut extra_noreturn = FxHashSet::with_hasher(FxBuildHasher);
+    let mut callers_of: FxHashMap<u64, Vec<u64>> = FxHashMap::with_hasher(FxBuildHasher);
+    let mut newly_discovered = Vec::new();
+    for &start in function_starts {
+        if direct_flow.delayed_functions.contains(&start) {
+            continue;
+        }
+        let Ok(reachable) = collect_reachable_with(
+            analysis,
+            direct_flow,
+            Some(index),
+            start,
+            isolated_starts.contains(&start),
+            &extra_noreturn,
+        ) else {
+            continue;
+        };
+        if eval.is_noreturn(start, &reachable, &extra_noreturn) {
+            if result.insert(start) {
+                newly_discovered.push(start);
+            }
+            continue;
+        }
+        for &addr in &reachable {
+            let Some(insn) = get_insn(analysis, Some(index), addr) else {
+                continue;
+            };
+            if insn.risc().is_some_and(|r| r.delay) {
+                continue;
+            }
+            let control = controlling_instruction_fast(analysis, Some(index), insn);
+            if control.flow == Flow::Call {
+                if let Some(target) = control.direct_target {
+                    if target != insn.next_address {
+                        let callers = callers_of.entry(target).or_default();
+                        if callers.last() != Some(&start) {
+                            callers.push(start);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut frontier: Vec<u64> = newly_discovered
+        .into_iter()
+        .filter(|addr| !direct_flow.known_noreturn.contains(addr))
+        .collect();
+    let mut waves = 0usize;
+    while !frontier.is_empty() && waves < 16 {
+        waves += 1;
+        for &nr in &frontier {
+            extra_noreturn.insert(nr);
+        }
+        let mut candidates = FxHashSet::with_hasher(FxBuildHasher);
+        for nr in frontier.drain(..) {
+            if let Some(callers) = callers_of.get(&nr) {
+                for &caller in callers {
+                    if !result.contains(&caller) {
+                        candidates.insert(caller);
+                    }
+                }
+            }
+        }
+        let mut sorted_candidates: Vec<u64> = candidates.into_iter().collect();
+        sorted_candidates.sort_unstable();
+        for start in sorted_candidates {
+            let Ok(reachable) = collect_reachable_with(
+                analysis,
+                direct_flow,
+                Some(index),
+                start,
+                isolated_starts.contains(&start),
+                &extra_noreturn,
+            ) else {
+                continue;
+            };
+            if eval.is_noreturn(start, &reachable, &extra_noreturn) && result.insert(start) {
+                frontier.push(start);
+            }
         }
     }
     result
@@ -232,10 +481,11 @@ pub(super) fn propagate_noreturn_from_flow(
 fn import_thunk_location_from_flow(
     analysis: &Analysis,
     direct_flow: &DirectFlowGraph,
+    index: Option<&FlowIndex<'_>>,
     start: u64,
-    reachable: &HashSet<u64>,
+    reachable: &FxHashSet<u64>,
 ) -> Option<u64> {
-    let entry = analysis.instructions.get(&start)?;
+    let entry = get_insn(analysis, index, start)?;
     let plt_jump = (analysis.image.format == ImageFormat::Elf
         && analysis
             .image
@@ -247,9 +497,11 @@ fn import_thunk_location_from_flow(
         let mut cur = start;
         let mut visited = 0usize;
         loop {
-            let insn = analysis.instructions.get(&cur)?;
+            let insn = get_insn(analysis, index, cur)?;
             visited += 1;
-            if native_terminator(analysis, insn) || !reachable.contains(&insn.next_address) {
+            if native_terminator_fast(analysis, index, insn)
+                || !reachable.contains(&insn.next_address)
+            {
                 let has_succ = direct_flow
                     .successors
                     .get(&cur)
@@ -261,7 +513,7 @@ fn import_thunk_location_from_flow(
                     && insn.flow == Flow::IndirectBranch)
                     .then_some(insn);
             }
-            if analysis.code_xrefs.contains_key(&insn.next_address) {
+            if is_code_xref_target(analysis, index, insn.next_address) {
                 return None;
             }
             cur = insn.next_address;
@@ -272,7 +524,7 @@ fn import_thunk_location_from_flow(
     let target = if matches!(insn.flow, Flow::IndirectCall | Flow::IndirectBranch) {
         memory_target(insn)?
     } else {
-        let second = analysis.instructions.get(&insn.next_address)?;
+        let second = get_insn(analysis, index, insn.next_address)?;
         decoder::aarch64_plt_got_target(insn, second)?
     };
     analysis
@@ -284,7 +536,7 @@ fn import_thunk_location_from_flow(
 
 fn ends_in_call_then_padding_in_flow(
     analysis: &Analysis,
-    reachable: &HashSet<u64>,
+    reachable: &FxHashSet<u64>,
     start: u64,
     last: &DecodedInstruction,
 ) -> bool {
@@ -324,10 +576,22 @@ pub(super) fn build_function_view(
     start: u64,
     isolate_start: bool,
 ) -> Result<Function, RecoveryError> {
+    build_function_view_indexed(analysis, direct_flow, None, start, isolate_start)
+}
+
+pub(super) fn build_function_view_indexed(
+    analysis: &Analysis,
+    direct_flow: &DirectFlowGraph,
+    index: Option<&FlowIndex<'_>>,
+    start: u64,
+    isolate_start: bool,
+) -> Result<Function, RecoveryError> {
     if direct_flow.compatibility {
         return build_compatibility_view(analysis, direct_flow, start);
     }
-    let reachable = collect_reachable(analysis, direct_flow, start, isolate_start)?;
+    let empty = FxHashSet::with_hasher(FxBuildHasher);
+    let reachable =
+        collect_reachable_with(analysis, direct_flow, index, start, isolate_start, &empty)?;
 
     let mut block_starts = BTreeSet::from([start]);
     // Intersect from the smaller side so small functions do not scan every
@@ -336,7 +600,7 @@ pub(super) fn build_function_view(
         block_starts.extend(
             reachable
                 .iter()
-                .filter(|address| analysis.code_xrefs.contains_key(address))
+                .filter(|address| is_code_xref_target(analysis, index, **address))
                 .copied(),
         );
     } else {
@@ -349,10 +613,10 @@ pub(super) fn build_function_view(
         );
     }
     for &address in &reachable {
-        let Some(insn) = analysis.instructions.get(&address) else {
+        let Some(insn) = get_insn(analysis, index, address) else {
             continue;
         };
-        if native_terminator(analysis, insn) {
+        if native_terminator_fast(analysis, index, insn) {
             block_starts.extend(
                 direct_flow
                     .successors
@@ -373,7 +637,7 @@ pub(super) fn build_function_view(
         let mut insns = Vec::new();
         let mut address = block_start;
         let succs = loop {
-            let Some(insn) = analysis.instructions.get(&address) else {
+            let Some(insn) = get_insn(analysis, index, address) else {
                 break Vec::new();
             };
             insns.push(insn.clone());
@@ -385,7 +649,7 @@ pub(super) fn build_function_view(
                 .filter(|edge| reachable.contains(&edge.target))
                 .copied()
                 .collect();
-            if native_terminator(analysis, insn) {
+            if native_terminator_fast(analysis, index, insn) {
                 break edges;
             }
             let next = insn.next_address;
@@ -461,9 +725,7 @@ pub(super) fn split_adjacent_tables(
             edges.retain(|edge| !targets.contains(&edge.target));
         }
         for target in targets {
-            if let Some(sources) = analysis.code_xrefs.get_mut(target) {
-                sources.retain(|address| *address != source);
-            }
+            analysis.remove_code_xref(source, *target);
         }
     }
     // splitJumpTable removes the former owner's case blocks. Refresh scopes
@@ -618,24 +880,11 @@ pub(crate) fn controlling_instruction<'a>(
     analysis: &'a Analysis,
     insn: &'a DecodedInstruction,
 ) -> &'a DecodedInstruction {
-    analysis
-        .instructions
-        .get(&insn.address.saturating_sub(4))
-        .filter(|previous| {
-            previous.risc().is_some_and(|r| r.delay) && previous.next_address == insn.address
-        })
-        .unwrap_or(insn)
+    controlling_instruction_fast(analysis, None, insn)
 }
 
 fn native_terminator(analysis: &Analysis, insn: &DecodedInstruction) -> bool {
-    let control = controlling_instruction(analysis, insn);
-    if control.address != insn.address {
-        is_block_terminator(control.flow) || analysis.noreturn_calls.contains(&control.address)
-    } else if let Some(risc) = insn.risc() {
-        risc.likely || (is_block_terminator(insn.flow) && !risc.delay)
-    } else {
-        is_block_terminator(insn.flow)
-    }
+    native_terminator_fast(analysis, None, insn)
 }
 
 pub(super) fn is_block_terminator(flow: Flow) -> bool {
@@ -646,7 +895,7 @@ pub(super) fn rebuild_call_indexes(analysis: &mut Analysis) {
     let mut callers = BTreeMap::<u64, BTreeSet<u64>>::new();
     let mut callees = BTreeMap::<u64, BTreeSet<u64>>::new();
     for (&function_address, function) in &analysis.functions {
-        let mut seen = BTreeSet::new();
+        let mut seen = FxHashSet::with_hasher(FxBuildHasher);
         for insn in function.blocks.iter().flat_map(|block| &block.insns) {
             if !seen.insert(insn.address) || insn.flow != Flow::Call {
                 continue;

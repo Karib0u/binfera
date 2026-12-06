@@ -684,6 +684,12 @@ impl Discovery {
         {
             return Ok(locals);
         }
+        let code_xrefs_from = (!analysis.code_xrefs_from.is_empty()
+            || analysis.code_xrefs.is_empty())
+        .then_some(&analysis.code_xrefs_from);
+        let data_xrefs_from = (!analysis.data_xrefs_from.is_empty()
+            || analysis.data_xrefs.is_empty())
+        .then_some(&analysis.data_xrefs_from);
         for database in self.signatures.databases.iter() {
             if self.recognized.contains_key(&address) {
                 break;
@@ -691,8 +697,8 @@ impl Discovery {
             let mut state = MatcherState {
                 analysis,
                 database,
-                code_xrefs_from: None,
-                data_xrefs_from: None,
+                code_xrefs_from,
+                data_xrefs_from,
                 recognized: &mut self.recognized,
                 cache: BTreeMap::new(),
                 function_order: usize::MAX,
@@ -746,8 +752,18 @@ pub(super) fn identify_with_local_starts(
 
     let mut local_starts = BTreeSet::new();
     let mut recognized = BTreeMap::new();
-    let code_xrefs_from = index_xrefs_by_source(&analysis.code_xrefs);
-    let data_xrefs_from = index_xrefs_by_source(&analysis.data_xrefs);
+    let code_xrefs_from = if analysis.code_xrefs_from.is_empty() && !analysis.code_xrefs.is_empty()
+    {
+        std::borrow::Cow::Owned(index_xrefs_by_source(&analysis.code_xrefs))
+    } else {
+        std::borrow::Cow::Borrowed(&analysis.code_xrefs_from)
+    };
+    let data_xrefs_from = if analysis.data_xrefs_from.is_empty() && !analysis.data_xrefs.is_empty()
+    {
+        std::borrow::Cow::Owned(index_xrefs_by_source(&analysis.data_xrefs))
+    } else {
+        std::borrow::Cow::Borrowed(&analysis.data_xrefs_from)
+    };
     let mut addresses: Vec<_> = analysis.functions.keys().copied().collect();
     addresses.sort_by_key(|address| {
         (
@@ -782,8 +798,8 @@ pub(super) fn identify_with_local_starts(
             let mut state = MatcherState {
                 analysis,
                 database,
-                code_xrefs_from: Some(&code_xrefs_from),
-                data_xrefs_from: Some(&data_xrefs_from),
+                code_xrefs_from: Some(code_xrefs_from.as_ref()),
+                data_xrefs_from: Some(data_xrefs_from.as_ref()),
                 recognized: &mut recognized,
                 cache: BTreeMap::new(),
                 local_starts: &mut local_starts,

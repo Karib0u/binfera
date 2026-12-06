@@ -1,12 +1,13 @@
-//! Zero-copy reader for build-time pre-compiled `CXFLRT01` FLIRT packs.
+//! Zero-copy reader for build-time pre-compiled `CXFLRT02` FLIRT packs.
 //!
 //! Built from the bundled `.sig` files in `build.rs` so native startups skip
-//! re-parsing IDA `.sig` trees and building prefix hash maps.
+//! re-parsing IDA `.sig` trees and queries binary-search only per-shape bucket slices.
 use lancelot_flirt::{Name, SigElement, Symbol};
 
-const MAGIC: &[u8; 8] = b"CXFLRT01";
+const MAGIC: &[u8; 8] = b"CXFLRT02";
 const HEADER_LEN: usize = 40;
-const BUCKET_STRIDE: usize = 20;
+const SHAPE_STRIDE: usize = 12;
+const BUCKET_STRIDE: usize = 16;
 
 /// Minimal signature view needed by `flirt.rs`'s matcher and tie-breaker.
 #[derive(Clone)]
@@ -38,24 +39,46 @@ pub(super) struct FlirtPack {
     strings_off: usize,
 }
 
+#[inline]
 fn read_u16(data: &[u8], at: usize) -> Option<u16> {
     let arr: [u8; 2] = data.get(at..at.checked_add(2)?)?.try_into().ok()?;
     Some(u16::from_le_bytes(arr))
 }
 
+#[inline]
 fn read_u32(data: &[u8], at: usize) -> Option<u32> {
     let arr: [u8; 4] = data.get(at..at.checked_add(4)?)?.try_into().ok()?;
     Some(u32::from_le_bytes(arr))
 }
 
-fn read_i32(data: &[u8], at: usize) -> Option<i32> {
-    let arr: [u8; 4] = data.get(at..at.checked_add(4)?)?.try_into().ok()?;
-    Some(i32::from_le_bytes(arr))
-}
-
+#[inline]
 fn read_u64(data: &[u8], at: usize) -> Option<u64> {
     let arr: [u8; 8] = data.get(at..at.checked_add(8)?)?.try_into().ok()?;
     Some(u64::from_le_bytes(arr))
+}
+
+#[inline]
+fn read_varuint(data: &[u8], pos: &mut usize) -> Option<u64> {
+    let mut value = 0u64;
+    let mut shift = 0u32;
+    loop {
+        let byte = *data.get(*pos)?;
+        *pos += 1;
+        value |= u64::from(byte & 0x7F).checked_shl(shift)?;
+        if byte & 0x80 == 0 {
+            return Some(value);
+        }
+        shift += 7;
+        if shift >= 64 {
+            return None;
+        }
+    }
+}
+
+#[inline]
+fn read_varint_i64(data: &[u8], pos: &mut usize) -> Option<i64> {
+    let zigzag = read_varuint(data, pos)?;
+    Some(((zigzag >> 1) as i64) ^ -((zigzag & 1) as i64))
 }
 
 /// IDA FLIRT CRC16 (CCITT polynomial 0x8408, byte-swapped), matching `lancelot_flirt`.
@@ -82,14 +105,15 @@ fn flirt_crc16(buf: &[u8]) -> u16 {
     (h1 << 8) | h2
 }
 
+#[inline]
 fn masked_prefix_value(bytes: &[u8], mask: u8) -> u64 {
-    bytes
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| mask & (1 << index) != 0)
-        .fold(0u64, |value, (index, byte)| {
-            value | (u64::from(*byte) << (index * 8))
-        })
+    let mut value = 0u64;
+    for (index, &byte) in bytes.iter().enumerate() {
+        if mask & (1 << index) != 0 {
+            value |= u64::from(byte) << (index * 8);
+        }
+    }
+    value
 }
 
 impl FlirtPack {
@@ -106,7 +130,7 @@ impl FlirtPack {
         let sig_offsets_off = read_u32(data, 32)? as usize;
         let strings_off = read_u32(data, 36)? as usize;
 
-        if buckets_off != HEADER_LEN.checked_add(shapes_count.checked_mul(2)?)?
+        if buckets_off != HEADER_LEN.checked_add(shapes_count.checked_mul(SHAPE_STRIDE)?)?
             || entries_off != buckets_off.checked_add(buckets_count.checked_mul(BUCKET_STRIDE)?)?
             || sig_offsets_off != entries_off.checked_add(entries_count.checked_mul(4)?)?
         {
@@ -131,32 +155,37 @@ impl FlirtPack {
         })
     }
 
-    fn shape(&self, i: usize) -> (u8, u8) {
-        let at = HEADER_LEN + i * 2;
-        (self.data[at], self.data[at + 1])
+    #[inline]
+    fn shape(&self, i: usize) -> Option<(u8, u8, bool, usize, usize)> {
+        let at = HEADER_LEN + i * SHAPE_STRIDE;
+        let length = *self.data.get(at)?;
+        let mask = *self.data.get(at + 1)?;
+        let has_local = *self.data.get(at + 2)? != 0;
+        let start = read_u32(self.data, at + 4)? as usize;
+        let end = read_u32(self.data, at + 8)? as usize;
+        (start <= end && end <= self.buckets_count).then_some((length, mask, has_local, start, end))
     }
 
-    fn bucket_key(&self, i: usize) -> (u8, u8, u64) {
-        let at = self.buckets_off + i * BUCKET_STRIDE;
-        let length = self.data[at];
-        let mask = self.data[at + 1];
-        let value = read_u64(self.data, at + 4).unwrap_or(0);
-        (length, mask, value)
-    }
-
-    fn find_bucket(&self, key: (u8, u8, u64)) -> Option<(u32, u32, bool)> {
-        let (mut lo, mut hi) = (0usize, self.buckets_count);
+    #[inline]
+    fn find_bucket_in_range(
+        &self,
+        mut lo: usize,
+        mut hi: usize,
+        target: u64,
+    ) -> Option<(u32, u32, bool)> {
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            match self.bucket_key(mid).cmp(&key) {
+            let at = self.buckets_off + mid * BUCKET_STRIDE;
+            let value = read_u64(self.data, at)?;
+            match value.cmp(&target) {
                 std::cmp::Ordering::Less => lo = mid + 1,
                 std::cmp::Ordering::Greater => hi = mid,
                 std::cmp::Ordering::Equal => {
-                    let at = self.buckets_off + mid * BUCKET_STRIDE;
-                    let has_local = self.data[at + 2] != 0;
-                    let start = read_u32(self.data, at + 12)?;
-                    let len = read_u32(self.data, at + 16)?;
-                    return Some((start, len, has_local));
+                    let start_or_sig = read_u32(self.data, at + 8)?;
+                    let count_and_local = read_u32(self.data, at + 12)?;
+                    let has_local = (count_and_local >> 31) != 0;
+                    let count = count_and_local & 0x7FFF_FFFF;
+                    return Some((start_or_sig, count, has_local));
                 }
             }
         }
@@ -165,13 +194,18 @@ impl FlirtPack {
 
     pub(super) fn has_local_candidate(&self, bytes: &[u8]) -> bool {
         for i in 0..self.shapes_count {
-            let (length, mask) = self.shape(i);
+            let Some((length, mask, shape_has_local, lo, hi)) = self.shape(i) else {
+                continue;
+            };
+            if !shape_has_local {
+                continue;
+            }
             let Some(prefix) = bytes.get(..usize::from(length)) else {
                 continue;
             };
             let value = masked_prefix_value(prefix, mask);
             if self
-                .find_bucket((length, mask, value))
+                .find_bucket_in_range(lo, hi, value)
                 .is_some_and(|(_, _, has_local)| has_local)
             {
                 return true;
@@ -181,34 +215,39 @@ impl FlirtPack {
     }
 
     pub(super) fn r#match(&self, bytes: &[u8]) -> Vec<MatchedSignature> {
-        let mut candidate_indices = Vec::new();
+        let mut matched: Vec<(u32, MatchedSignature)> = Vec::new();
         for i in 0..self.shapes_count {
-            let (length, mask) = self.shape(i);
-            let len_usize = usize::from(length);
-            if bytes.len() < len_usize {
-                continue;
-            }
-            let value = masked_prefix_value(&bytes[..len_usize], mask);
-            let Some((start, count, _)) = self.find_bucket((length, mask, value)) else {
+            let Some((length, mask, _, lo, hi)) = self.shape(i) else {
                 continue;
             };
-            let start = start as usize;
-            let end = start.saturating_add(count as usize).min(self.entries_count);
-            for slot in start..end {
-                if let Some(sig_idx) = read_u32(self.data, self.entries_off + slot * 4) {
-                    candidate_indices.push(sig_idx);
+            let len_usize = usize::from(length);
+            let Some(prefix) = bytes.get(..len_usize) else {
+                continue;
+            };
+            let value = masked_prefix_value(prefix, mask);
+            let Some((start_or_sig, count, _)) = self.find_bucket_in_range(lo, hi, value) else {
+                continue;
+            };
+            if count == 1 {
+                if let Some(sig) = self.match_and_decode(start_or_sig as usize, bytes) {
+                    matched.push((start_or_sig, sig));
+                }
+            } else {
+                let start = start_or_sig as usize;
+                let end = start.saturating_add(count as usize).min(self.entries_count);
+                for slot in start..end {
+                    if let Some(sig_idx) = read_u32(self.data, self.entries_off + slot * 4) {
+                        if let Some(sig) = self.match_and_decode(sig_idx as usize, bytes) {
+                            matched.push((sig_idx, sig));
+                        }
+                    }
                 }
             }
         }
-        candidate_indices.sort_unstable();
-        candidate_indices.dedup();
-        let mut matched = Vec::new();
-        for sig_idx in candidate_indices {
-            if let Some(sig) = self.match_and_decode(sig_idx as usize, bytes) {
-                matched.push(sig);
-            }
+        if matched.len() > 1 {
+            matched.sort_unstable_by_key(|(idx, _)| *idx);
         }
-        matched
+        matched.into_iter().map(|(_, sig)| sig).collect()
     }
 
     fn match_and_decode(&self, sig_idx: usize, bytes: &[u8]) -> Option<MatchedSignature> {
@@ -222,20 +261,35 @@ impl FlirtPack {
         )?;
 
         let byte_sig_size = usize::from(read_u16(rec, 0)?);
-        let crc_len = usize::from(*rec.get(6)?);
-        let expected_crc = read_u16(rec, 7)?;
-        let head_len = usize::from(*rec.get(9)?);
-        if bytes.len() < head_len {
-            return None;
-        }
+        let crc_len = usize::from(*rec.get(2)?);
+        let mut pos = 3usize;
+        let expected_crc = if crc_len > 0 {
+            let crc = read_u16(rec, pos)?;
+            pos += 2;
+            crc
+        } else {
+            0
+        };
+        let head_len = usize::from(*rec.get(pos)?);
+        pos += 1;
+        let head_bytes = bytes.get(..head_len)?;
         let mask_bytes = head_len.div_ceil(8);
-        let mask_start = 10;
-        let vals_start = mask_start + mask_bytes;
-        let vals = rec.get(vals_start..vals_start + head_len)?;
-        let mask = rec.get(mask_start..vals_start)?;
-        for (i, (&expected, &actual)) in vals.iter().zip(bytes.iter()).enumerate() {
-            if mask[i / 8] & (1 << (i % 8)) != 0 && expected != actual {
-                return None;
+        let mask = rec.get(pos..pos.checked_add(mask_bytes)?)?;
+        pos += mask_bytes;
+        let mut non_wildcard_count = 0usize;
+        for &m in mask {
+            non_wildcard_count += m.count_ones() as usize;
+        }
+        let vals = rec.get(pos..pos.checked_add(non_wildcard_count)?)?;
+        pos += non_wildcard_count;
+
+        let mut val_idx = 0usize;
+        for (i, &actual) in head_bytes.iter().enumerate() {
+            if mask[i / 8] & (1 << (i % 8)) != 0 {
+                if *vals.get(val_idx)? != actual {
+                    return None;
+                }
+                val_idx += 1;
             }
         }
         if crc_len > 0 {
@@ -245,39 +299,46 @@ impl FlirtPack {
                 return None;
             }
         }
-        let mut pos = vals_start + head_len;
         let tail_count = usize::from(*rec.get(pos)?);
         pos += 1;
         let tail_base = byte_sig_size.checked_add(crc_len)?;
         for _ in 0..tail_count {
-            let off = read_u32(rec, pos)? as usize;
-            let expected = *rec.get(pos + 4)?;
-            pos += 5;
+            let off = read_varuint(rec, &mut pos)? as usize;
+            let expected = *rec.get(pos)?;
+            pos += 1;
             if bytes.get(tail_base.checked_add(off)?) != Some(&expected) {
                 return None;
             }
         }
+
         // Full match! Decode byte_sig and symbol names.
         let mut byte_sig = Vec::with_capacity(head_len);
-        for (i, &val) in vals.iter().enumerate() {
+        let mut val_idx = 0usize;
+        for i in 0..head_len {
             if mask[i / 8] & (1 << (i % 8)) != 0 {
-                byte_sig.push(SigElement::Byte(val));
+                byte_sig.push(SigElement::Byte(*vals.get(val_idx)?));
+                val_idx += 1;
             } else {
                 byte_sig.push(SigElement::Wildcard);
             }
         }
-        let name_count = usize::from(read_u16(rec, pos)?);
-        pos += 2;
+        let name_count = read_varuint(rec, &mut pos)? as usize;
         let strings = self.data.get(self.strings_off..)?;
         let mut names = Vec::with_capacity(name_count);
         for _ in 0..name_count {
-            let kind = *rec.get(pos)?;
-            let offset = i64::from(read_i32(rec, pos + 1)?);
-            let str_off = read_u32(rec, pos + 5)? as usize;
-            let str_len = usize::from(read_u16(rec, pos + 9)?);
-            pos += 11;
-            let name_bytes = strings.get(str_off..str_off.checked_add(str_len)?)?;
-            let name_str = std::str::from_utf8(name_bytes).ok()?.to_owned();
+            let tag = *rec.get(pos)?;
+            pos += 1;
+            let kind = tag & 0x03;
+            let has_offset = (tag & 0x04) != 0;
+            let offset = if has_offset {
+                read_varint_i64(rec, &mut pos)?
+            } else {
+                0
+            };
+            let str_off = read_varuint(rec, &mut pos)? as usize;
+            let rest = strings.get(str_off..)?;
+            let str_len = rest.iter().position(|&b| b == 0)?;
+            let name_str = std::str::from_utf8(&rest[..str_len]).ok()?.to_owned();
             let sym = match kind {
                 0 => Symbol::Public(Name {
                     offset,
