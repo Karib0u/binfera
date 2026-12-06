@@ -305,12 +305,11 @@ fn ends_in_call_then_padding_in_flow(
         let prev = analysis
             .instructions
             .range(cur.address.saturating_sub(15)..cur.address)
-            .filter(|(addr, insn)| {
+            .rfind(|(addr, insn)| {
                 reachable.contains(addr)
                     && insn.next_address == cur.address
                     && !native_terminator(analysis, insn)
             })
-            .next_back()
             .map(|(_, insn)| insn);
         let Some(prev) = prev else {
             return false;
