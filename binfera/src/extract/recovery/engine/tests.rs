@@ -1530,6 +1530,20 @@ fn a_budgeted_walk_keeps_discovered_callees() {
 }
 
 #[test]
+fn native_x86_recovery_stops_at_zero_padding_slide() {
+    // Two real NOPs followed by a 4 KiB zero-padded section tail.
+    let mut bytes = vec![0x00u8; 4096];
+    bytes[0] = 0x90;
+    bytes[1] = 0x90;
+    let analysis = analyze_shellcode_native(&bytes, Architecture::X86).unwrap();
+    assert_eq!(analysis.instructions.len(), 2);
+    assert!(analysis
+        .diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.message.contains("zero-padding slide")));
+}
+
+#[test]
 fn later_overlapping_opcodes_replace_the_covered_location() {
     let mut analysis = analyze_noreturn_test_image(&[0xe9, 0, 0, 0, 0, 0xc3]);
     let interior = analysis.image.decode_at_compat(0x1002).unwrap();

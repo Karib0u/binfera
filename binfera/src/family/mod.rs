@@ -258,6 +258,18 @@ pub fn sketch_bytes(
     path: &str,
     unpacked_dump: bool,
 ) -> Result<SampleSketch, FamilyError> {
+    sketch_bytes_with_analysis(bytes, family, path, unpacked_dump).map(|(sketch, _)| sketch)
+}
+
+/// Like [`sketch_bytes`], but also returns the recovered native [`recovery::Analysis`]
+/// when native recovery ran so callers (such as deep triage) can reuse it without
+/// disassembling the binary a second time.
+pub fn sketch_bytes_with_analysis(
+    bytes: &[u8],
+    family: &str,
+    path: &str,
+    unpacked_dump: bool,
+) -> Result<(SampleSketch, Option<recovery::Analysis>), FamilyError> {
     let options = FingerprintOptions {
         format: Format::Auto,
         arch: None,
@@ -266,7 +278,10 @@ pub fn sketch_bytes(
     };
     if crate::extract::dotnet::looks_like_dotnet_pe(bytes) || crate::freeze::is_freeze(bytes) {
         let fp = diff::fingerprint(bytes, &options)?;
-        return Ok(sketch_from_fingerprint(&fp, family, path, unpacked_dump));
+        return Ok((
+            sketch_from_fingerprint(&fp, family, path, unpacked_dump),
+            None,
+        ));
     }
 
     let repaired = crate::extract::elf::without_corrupt_section_headers(bytes);
@@ -304,5 +319,5 @@ pub fn sketch_bytes(
             }
         }
     }
-    Ok(sketch)
+    Ok((sketch, Some(analysis)))
 }
