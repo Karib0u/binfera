@@ -350,6 +350,7 @@ impl<'a> Variant<'a> {
             .map(move |row| self.read_record(row))
     }
 
+    #[cfg(feature = "decompiler")]
     pub(crate) fn has_core_record(self, pack: Pack<'_>, value: u64) -> bool {
         self.equal_records(value)
             .any(|record| pack.is_core(record.first_api))

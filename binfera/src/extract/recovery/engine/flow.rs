@@ -369,7 +369,10 @@ pub(super) fn discover_flow(
                 return Ok(calls);
             }
             let decoded: Result<DecodedInstruction, String> = if direct_flow.compatibility {
-                analysis.image.decode_at_compat(address).map_err(|e| e.to_string())
+                analysis
+                    .image
+                    .decode_at_compat(address)
+                    .map_err(|e| e.to_string())
             } else {
                 let thumb = analysis.image.is_thumb(address);
                 direct_flow
@@ -381,10 +384,9 @@ pub(super) fn discover_flow(
             let insn = match decoded {
                 Ok(insn) => insn,
                 Err(message) => {
-                    analysis.diagnostics.push(RecoveryDiagnostic {
-                        address,
-                        message,
-                    });
+                    analysis
+                        .diagnostics
+                        .push(RecoveryDiagnostic { address, message });
                     break;
                 }
             };
@@ -406,7 +408,9 @@ pub(super) fn discover_flow(
                     direct_flow
                         .decode_cache
                         .entry((next, thumb))
-                        .or_insert_with(|| analysis.image.decode_at(next).map_err(|e| e.to_string()))
+                        .or_insert_with(|| {
+                            analysis.image.decode_at(next).map_err(|e| e.to_string())
+                        })
                         .clone()
                 };
                 let slot = match slot_decoded {

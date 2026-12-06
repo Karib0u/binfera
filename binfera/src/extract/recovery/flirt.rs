@@ -186,10 +186,9 @@ impl SignatureMatcher {
                         .iter()
                         .filter_map(|index| signatures.get(*index))
                         .any(|signature| {
-                            signature
-                                .names
-                                .iter()
-                                .any(|symbol| matches!(symbol, Symbol::Local(name) if name.offset != 0))
+                            signature.names.iter().any(
+                                |symbol| matches!(symbol, Symbol::Local(name) if name.offset != 0),
+                            )
                         })
                 })
             }),
@@ -1521,8 +1520,8 @@ mod tests {
             .expect("pre-compiled CRT pack opens");
         // Verify on a real Windows PE fixture if available, plus synthetic buffers
         // covering matched and unmatched CRT prologues.
-        let sample = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/api_hash/ror13.exe");
+        let sample =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/api_hash/ror13.exe");
         let bytes = std::fs::read(&sample).expect("ror13 fixture readable");
         let parsed_sigs = Signatures {
             architecture: None,

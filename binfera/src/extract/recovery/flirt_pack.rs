@@ -112,7 +112,8 @@ impl FlirtPack {
         {
             return None;
         }
-        let sig_blob_off = sig_offsets_off.checked_add(sigs_count.checked_add(1)?.checked_mul(4)?)?;
+        let sig_blob_off =
+            sig_offsets_off.checked_add(sigs_count.checked_add(1)?.checked_mul(4)?)?;
         if sig_blob_off > strings_off || strings_off > data.len() {
             return None;
         }
@@ -216,9 +217,9 @@ impl FlirtPack {
         }
         let rel_start = read_u32(self.data, self.sig_offsets_off + sig_idx * 4)? as usize;
         let rel_end = read_u32(self.data, self.sig_offsets_off + (sig_idx + 1) * 4)? as usize;
-        let rec = self
-            .data
-            .get(self.sig_blob_off.checked_add(rel_start)?..self.sig_blob_off.checked_add(rel_end)?)?;
+        let rec = self.data.get(
+            self.sig_blob_off.checked_add(rel_start)?..self.sig_blob_off.checked_add(rel_end)?,
+        )?;
 
         let byte_sig_size = usize::from(read_u16(rec, 0)?);
         let crc_len = usize::from(*rec.get(6)?);

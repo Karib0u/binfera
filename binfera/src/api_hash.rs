@@ -7,7 +7,9 @@ pub use pack::{InvalidPack, Pack};
 mod vectors;
 
 use std::borrow::Cow;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
+#[cfg(feature = "decompiler")]
+use std::sync::OnceLock;
 
 struct DatabaseInner {
     bytes: Cow<'static, [u8]>,

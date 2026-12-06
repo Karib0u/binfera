@@ -1326,8 +1326,8 @@ fn run_emulation(cli: &Cli, bytes: &[u8], address: u64) -> Result<(), CliError> 
     if let Some(timeout) = cli.emulate_timeout_ms {
         req.timeout_ms = timeout;
     }
-    let mut emulator =
-        Emulator::open(bytes, &decompiler_options(cli, bytes)?).map_err(|e| error(e.to_string()))?;
+    let mut emulator = Emulator::open(bytes, &decompiler_options(cli, bytes)?)
+        .map_err(|e| error(e.to_string()))?;
     let result = if cli.emulate_call_sites {
         serde_json::to_value(
             emulator
@@ -1457,7 +1457,8 @@ fn may_use_api_hash_pack(bytes: &[u8], cli: &Cli) -> bool {
         let Some(class_endian) = bytes.get(5).copied() else {
             return false;
         };
-        let Some(machine_bytes) = bytes.get(18..20).and_then(|s| <[u8; 2]>::try_from(s).ok()) else {
+        let Some(machine_bytes) = bytes.get(18..20).and_then(|s| <[u8; 2]>::try_from(s).ok())
+        else {
             return false;
         };
         let machine = if class_endian == 2 {
@@ -1524,9 +1525,10 @@ fn is_validated_api_hash_stamp(stamp: &ApiHashPackStamp) -> bool {
     };
     val.get("path").and_then(serde_json::Value::as_str) == Some(stamp.path.as_str())
         && val.get("len").and_then(serde_json::Value::as_u64) == Some(stamp.len)
-        && val.get("modified_secs").and_then(serde_json::Value::as_u64)
-            == Some(stamp.modified_secs)
-        && val.get("modified_nanos").and_then(serde_json::Value::as_u64)
+        && val.get("modified_secs").and_then(serde_json::Value::as_u64) == Some(stamp.modified_secs)
+        && val
+            .get("modified_nanos")
+            .and_then(serde_json::Value::as_u64)
             == Some(u64::from(stamp.modified_nanos))
 }
 

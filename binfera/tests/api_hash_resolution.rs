@@ -139,7 +139,8 @@ fn validated_bytes_constructor_matches_and_rejects_corrupt_header() -> anyhow::R
     let raw = include_bytes!("../data/api-hash.pack").to_vec();
     let db = Database::from_validated_bytes(raw)?;
     let filter_bytes = db.build_core_filter_bytes()?;
-    let db_cached = Database::from_validated_bytes(include_bytes!("../data/api-hash.pack").to_vec())?;
+    let db_cached =
+        Database::from_validated_bytes(include_bytes!("../data/api-hash.pack").to_vec())?;
     db_cached.load_core_filter_bytes(&filter_bytes);
     let opts = BatchOptions {
         api_hash_pack: Some(db_cached),

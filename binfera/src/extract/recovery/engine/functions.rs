@@ -162,7 +162,8 @@ pub(super) fn propagate_noreturn_from_flow(
         ) else {
             continue;
         };
-        if let Some(slot) = import_thunk_location_from_flow(analysis, direct_flow, start, &reachable)
+        if let Some(slot) =
+            import_thunk_location_from_flow(analysis, direct_flow, start, &reachable)
         {
             if seed.contains(&slot) {
                 result.insert(start);
