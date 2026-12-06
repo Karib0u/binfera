@@ -44,6 +44,7 @@ const mocks = moduleUrl(`
   export const addFamilyOverlay = () => {};
   export const removeFamilyOverlay = () => {};
   export const extractStrings = () => ({ strings: [], total: 0 });
+  export const stackStrings = () => [];
   export const summarizeCapa = json => json;
   export const createImage = (_bytes, info) => info;
   export const loadAssets = async (arch) => ({
