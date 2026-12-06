@@ -911,8 +911,8 @@ fn run_job(
     api_hash_pack: Option<&Path>,
 ) -> Result<(), String> {
     let mut command = Command::new(exe);
-    // `BINFERA_RULES_DIR` is clap's environment fallback for `--rules`, which conflicts with the
-    // decompile and image modes, so only the capability run may see it. The server may start from
+    // `BINFERA_RULES_DIR` is clap's environment fallback for `--rules`; only the capability run
+    // reads rules, so only it sees the variable. The server may start from
     // any directory, where `./rules` does not exist: fall back to a rules directory kept beside the
     // project database (`<data dir>/rules`).
     if job == Job::Capa {

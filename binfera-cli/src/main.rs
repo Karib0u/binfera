@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use clap::Parser;
+use clap::parser::ValueSource;
+use clap::{CommandFactory, FromArgMatches, Parser};
 
 use binfera::api::{self, AnalysisError, PhaseTimings};
 use binfera::capabilities::{find_dynamic_capabilities, find_static_capabilities, MatchingRuleSet};
@@ -62,11 +63,11 @@ struct Cli {
 
     /// Decompile a supported native image function by virtual address (requires decompiler feature).
     /// Repeat the option for several functions; more than one needs --unit
-    #[arg(long, value_parser = parse_function_address, conflicts_with_all = ["dump_code_layout", "dump_features", "dump_matches", "file_only", "rules", "signatures", "tag"])]
+    #[arg(long, value_parser = parse_function_address, conflicts_with_all = ["dump_code_layout", "dump_features", "dump_matches", "file_only", "signatures", "tag"])]
     decompile_function: Vec<u64>,
 
     /// Emulate one function by virtual address and emit JSON (requires decompiler feature).
-    #[arg(long, value_parser = parse_function_address, conflicts_with_all = ["decompile_function", "decompile_all", "image_info", "dump_code_layout", "dump_features", "dump_matches", "file_only", "rules", "signatures", "tag"])]
+    #[arg(long, value_parser = parse_function_address, conflicts_with_all = ["decompile_function", "decompile_all", "image_info", "dump_code_layout", "dump_features", "dump_matches", "file_only", "signatures", "tag"])]
     emulate: Option<u64>,
 
     /// Integer/pointer arguments, decimal or 0x-prefixed hex; repeat for each ABI slot.
@@ -99,19 +100,19 @@ struct Cli {
 
     /// Decompile every recovered function of a supported native image, streaming one JSON
     /// object per line (requires decompiler feature). Used by the web UI.
-    #[arg(long, conflicts_with_all = ["decompile_function", "dump_code_layout", "dump_features", "dump_matches", "file_only", "rules", "signatures", "tag"])]
+    #[arg(long, conflicts_with_all = ["decompile_function", "dump_code_layout", "dump_features", "dump_matches", "file_only", "signatures", "tag"])]
     decompile_all: bool,
 
     /// Answer decompilation and query requests over stdin/stdout JSONL from one analysis of the
     /// file (requires decompiler feature). The first record is the function inventory; see
     /// "Query contract" in docs/cli.md for the requests and records.
-    #[arg(long, conflicts_with_all = ["decompile_function", "emulate", "image_info", "dump_code_layout", "dump_features", "dump_matches", "file_only", "rules", "signatures", "tag"])]
+    #[arg(long, conflicts_with_all = ["decompile_function", "emulate", "image_info", "dump_code_layout", "dump_features", "dump_matches", "file_only", "signatures", "tag"])]
     decompile_serve: bool,
 
     /// Answer one query-contract request and exit: functions, strings, or (with --address)
     /// callers, callees, xrefs, disasm, decompile. Prints one JSON record (requires decompiler
     /// feature). Never runs or changes the sample.
-    #[arg(long, value_name = "OP", value_parser = clap::builder::PossibleValuesParser::new(["decompile", "functions", "callers", "callees", "xrefs", "disasm", "strings"]), conflicts_with_all = ["decompile_function", "decompile_all", "decompile_serve", "emulate", "image_info", "packing", "triage", "dump_code_layout", "dump_features", "dump_matches", "file_only", "rules", "signatures", "tag"])]
+    #[arg(long, value_name = "OP", value_parser = clap::builder::PossibleValuesParser::new(["decompile", "functions", "callers", "callees", "xrefs", "disasm", "strings"]), conflicts_with_all = ["decompile_function", "decompile_all", "decompile_serve", "emulate", "image_info", "packing", "triage", "dump_code_layout", "dump_features", "dump_matches", "file_only", "signatures", "tag"])]
     query: Option<String>,
 
     /// With --query: the virtual address the request is about.
@@ -168,7 +169,7 @@ struct Cli {
     resource_retry: bool,
 
     /// Emit normalized image headers, mappings, imports and exports without code recovery.
-    #[arg(long, conflicts_with_all = ["decompile_all", "decompile_function", "dump_code_layout", "dump_features", "dump_matches", "file_only", "rules", "signatures", "tag"])]
+    #[arg(long, conflicts_with_all = ["decompile_all", "decompile_function", "dump_code_layout", "dump_features", "dump_matches", "file_only", "signatures", "tag"])]
     image_info: bool,
 
     /// Classify in-place packing, embedded payloads and installer wrappers.
@@ -408,8 +409,43 @@ impl From<AnalysisError> for CliError {
     }
 }
 
+/// Modes that never read rules. An explicit `--rules` with one of them is a mistake worth
+/// reporting; `BINFERA_RULES_DIR` in the environment is not, so this is checked here rather
+/// than as a clap conflict (clap counts an environment value as the argument being present).
+const RULELESS_MODES: [(&str, &str); 6] = [
+    (
+        "decompile_function",
+        "--decompile-function <DECOMPILE_FUNCTION>",
+    ),
+    ("emulate", "--emulate <EMULATE>"),
+    ("decompile_all", "--decompile-all"),
+    ("decompile_serve", "--decompile-serve"),
+    ("query", "--query <OP>"),
+    ("image_info", "--image-info"),
+];
+
+fn explicit_rules_conflict(matches: &clap::ArgMatches) -> Option<&'static str> {
+    let given = |id: &str| matches.value_source(id) == Some(ValueSource::CommandLine);
+    if !given("rules") {
+        return None;
+    }
+    RULELESS_MODES
+        .iter()
+        .find(|(id, _)| given(id))
+        .map(|(_, flag)| *flag)
+}
+
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let matches = Cli::command().get_matches();
+    if let Some(flag) = explicit_rules_conflict(&matches) {
+        Cli::command()
+            .error(
+                clap::error::ErrorKind::ArgumentConflict,
+                format!("the argument '{flag}' cannot be used with '--rules <RULES>'"),
+            )
+            .exit();
+    }
+    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     if cli.progress {
         binfera::progress::set_hook(report_progress);
     }
