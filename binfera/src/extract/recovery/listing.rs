@@ -37,9 +37,12 @@ pub trait ListingContext {
 }
 
 /// The compatibility pass runs unless the image is very large (its second recovery costs
-/// gigabytes there) or a format it does not load.
+/// gigabytes there), a format it does not load, or a non-x86 architecture (where the
+/// compatibility backend performs no Vivisect candidate pass and would only repeat native
+/// recovery).
 pub fn needs_compatibility(analysis: &Analysis) -> bool {
     analysis.instructions.len() <= 1_000_000
+        && analysis.image.architecture.is_x86()
         && !matches!(analysis.image.format, ImageFormat::Macho | ImageFormat::Sc)
 }
 
@@ -788,6 +791,32 @@ mod tests {
                 .get(&analysis.image.entry_point.ok_or("entry")?)
                 .ok_or("function")?;
             assert_eq!(super::straight_line_leaf(function), expected, "{bytes:x?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn compatibility_pass_is_restricted_to_x86_and_x64() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::extract::{
+            image::{Architecture, ImageFormat},
+            recovery::analyze_shellcode_native,
+        };
+        let mut analysis = analyze_shellcode_native(&[0xc3], Architecture::X64)?;
+        analysis.image.format = ImageFormat::Elf;
+        assert!(super::needs_compatibility(&analysis));
+        analysis.image.architecture = Architecture::X86;
+        assert!(super::needs_compatibility(&analysis));
+        for arch in [
+            Architecture::Arm,
+            Architecture::AArch64,
+            Architecture::Mips,
+            Architecture::MipsBe,
+        ] {
+            analysis.image.architecture = arch;
+            assert!(
+                !super::needs_compatibility(&analysis),
+                "non-x86 arch {arch:?} must skip duplicate compatibility pass"
+            );
         }
         Ok(())
     }

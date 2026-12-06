@@ -8,7 +8,7 @@ use std::io::{BufRead, Write};
 pub(super) fn run(bytes: &[u8], cli: &Cli) -> Result<(), CliError> {
     let mut session = OnDemandDecompiler::open(
         bytes,
-        &decompiler_options(cli)?,
+        &decompiler_options(cli, bytes)?,
         cli.decompile_cache.as_deref(),
     )
     .map_err(decompile_error)?;

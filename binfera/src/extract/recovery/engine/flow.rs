@@ -368,18 +368,25 @@ pub(super) fn discover_flow(
                 // cut this oversized walk down on the next recovery pass.
                 return Ok(calls);
             }
-            let decoded = if direct_flow.compatibility {
-                analysis.image.decode_at_compat(address)
+            let decoded: Result<DecodedInstruction, String> = if direct_flow.compatibility {
+                analysis
+                    .image
+                    .decode_at_compat(address)
+                    .map_err(|e| e.to_string())
             } else {
-                analysis.image.decode_at(address)
+                let thumb = analysis.image.is_thumb(address);
+                direct_flow
+                    .decode_cache
+                    .entry((address, thumb))
+                    .or_insert_with(|| analysis.image.decode_at(address).map_err(|e| e.to_string()))
+                    .clone()
             };
             let insn = match decoded {
                 Ok(insn) => insn,
-                Err(error) => {
-                    analysis.diagnostics.push(RecoveryDiagnostic {
-                        address,
-                        message: error.to_string(),
-                    });
+                Err(message) => {
+                    analysis
+                        .diagnostics
+                        .push(RecoveryDiagnostic { address, message });
                     break;
                 }
             };
@@ -394,7 +401,19 @@ pub(super) fn discover_flow(
             let mut next = insn.next_address;
             let mut control_address = address;
             if insn.risc().is_some_and(|r| r.delay) {
-                let slot = match analysis.image.decode_at(next) {
+                let slot_decoded = if direct_flow.compatibility {
+                    analysis.image.decode_at(next).map_err(|e| e.to_string())
+                } else {
+                    let thumb = analysis.image.is_thumb(next);
+                    direct_flow
+                        .decode_cache
+                        .entry((next, thumb))
+                        .or_insert_with(|| {
+                            analysis.image.decode_at(next).map_err(|e| e.to_string())
+                        })
+                        .clone()
+                };
+                let slot = match slot_decoded {
                     Ok(slot) if slot.flow == Flow::Next => slot,
                     _ => {
                         analysis.diagnostics.push(RecoveryDiagnostic {

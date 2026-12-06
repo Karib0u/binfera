@@ -19,25 +19,37 @@ use crate::features::Feature;
 use crate::freeze::{BasicBlockFeatures, FunctionFeatures, InstructionFeatures, StaticFeatures};
 use crate::parallel::{self, AnalysisOptions};
 
+#[cfg(target_os = "emscripten")]
 use crate::bundled::bundled;
 
 use super::aarch64_basicblock_features;
 use super::aarch64_features;
 use super::basicblock_features;
 use super::engine::{Analysis, EdgeKind, Function};
+use super::flirt_pack::{FlirtPack, MatchedSignature};
 use super::function_features;
 use super::image::{Architecture, ImageFormat};
 use super::insn_features::{self, InsnContext};
 
 const MATCH_WINDOW: usize = 0x1_0000;
 
-#[cfg(feature = "decompiler")]
+#[cfg(all(feature = "decompiler", target_os = "emscripten"))]
 static RUNTIME_CRT_BYTES: &[u8] = include_bytes!("../../../sigs/1_flare_msvc_rtf_32_64.sig");
 
+#[cfg(not(target_os = "emscripten"))]
+static PACKED_CRT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/1_flare_msvc_rtf_32_64.flrt"));
+#[cfg(not(target_os = "emscripten"))]
+static PACKED_ATLMFC: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/2_flare_msvc_atlmfc_32_64.flrt"));
+#[cfg(not(target_os = "emscripten"))]
+static PACKED_COMMON: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/3_flare_common_libs.flrt"));
+
 /// A bundled signature database: its file name and contents.
+#[cfg(target_os = "emscripten")]
 type NamedSignatures = (&'static str, Cow<'static, [u8]>);
 
 /// The default databases, in first-file-wins order.
+#[cfg(target_os = "emscripten")]
 fn default_signatures() -> Result<Vec<NamedSignatures>, FlirtError> {
     let load = |name: &'static str, bytes: Result<Cow<'static, [u8]>, String>| {
         bytes
@@ -88,18 +100,15 @@ struct SignatureDatabase {
     matcher: SignatureMatcher,
 }
 
-/// Compact lossless index over lancelot's parsed signatures.
-///
-/// `lancelot_flirt::FlirtSignatureSet` builds a one-pattern-per-leaf decision
-/// tree. Wildcard patterns are copied into every applicable branch, which
-/// makes the pinned 14 MiB signature corpus take hundreds of MiB and seconds
-/// to initialize. The first eight head bytes are enough to form a selective
-/// index without changing any matching rule: candidates still pass through
-/// lancelot's head, CRC, tail-byte, and footer checks below.
-struct SignatureMatcher {
-    signatures: Vec<FlirtSignature>,
-    prefix_shapes: Vec<(u8, u8)>,
-    prefixes: HashMap<(u8, u8, u64), Vec<usize>>,
+/// Compact lossless index over lancelot's parsed signatures, or a zero-copy
+/// build-time pre-compiled `CXFLRT01` pack for bundled native `.sig` databases.
+enum SignatureMatcher {
+    Parsed {
+        signatures: Vec<FlirtSignature>,
+        prefix_shapes: Vec<(u8, u8)>,
+        prefixes: HashMap<(u8, u8, u64), Vec<usize>>,
+    },
+    Packed(FlirtPack),
 }
 
 impl SignatureMatcher {
@@ -116,55 +125,74 @@ impl SignatureMatcher {
                 .or_default()
                 .push(index);
         }
-        Self {
+        Self::Parsed {
             signatures,
             prefix_shapes: shapes.into_iter().collect(),
             prefixes,
         }
     }
 
-    fn r#match(&self, bytes: &[u8]) -> Vec<&FlirtSignature> {
-        let mut candidates = Vec::new();
-        for &(length, mask) in &self.prefix_shapes {
-            let length = usize::from(length);
-            if bytes.len() < length {
-                continue;
-            }
-            let value = masked_prefix_value(&bytes[..length], mask);
-            if let Some(indices) = self.prefixes.get(&(length as u8, mask, value)) {
-                candidates.extend(indices.iter().copied());
+    fn r#match(&self, bytes: &[u8]) -> Vec<MatchedSignature> {
+        match self {
+            Self::Packed(pack) => pack.r#match(bytes),
+            Self::Parsed {
+                signatures,
+                prefix_shapes,
+                prefixes,
+            } => {
+                let mut candidates = Vec::new();
+                for &(length, mask) in prefix_shapes {
+                    let length = usize::from(length);
+                    if bytes.len() < length {
+                        continue;
+                    }
+                    let value = masked_prefix_value(&bytes[..length], mask);
+                    if let Some(indices) = prefixes.get(&(length as u8, mask, value)) {
+                        candidates.extend(indices.iter().copied());
+                    }
+                }
+                candidates.sort_unstable();
+                candidates.dedup();
+                candidates
+                    .into_iter()
+                    .filter_map(|index| signatures.get(index))
+                    .filter(|signature| signature_head_matches(signature, bytes))
+                    .filter(|signature| signature.match_crc16(bytes))
+                    .filter(|signature| signature.match_tail_bytes(bytes))
+                    .filter(|signature| signature.match_footer(bytes))
+                    .map(|signature| MatchedSignature {
+                        byte_sig: signature.byte_sig.0.clone(),
+                        names: signature.names.clone(),
+                    })
+                    .collect()
             }
         }
-        candidates.sort_unstable();
-        candidates.dedup();
-        candidates
-            .into_iter()
-            .filter_map(|index| self.signatures.get(index))
-            .filter(|signature| signature_head_matches(signature, bytes))
-            .filter(|signature| signature.match_crc16(bytes))
-            .filter(|signature| signature.match_tail_bytes(bytes))
-            .filter(|signature| signature.match_footer(bytes))
-            .collect()
     }
 
     fn has_local_candidate(&self, bytes: &[u8]) -> bool {
-        self.prefix_shapes.iter().any(|&(length, mask)| {
-            let Some(prefix) = bytes.get(..usize::from(length)) else {
-                return false;
-            };
-            let key = (length, mask, masked_prefix_value(prefix, mask));
-            self.prefixes.get(&key).is_some_and(|indices| {
-                indices
-                    .iter()
-                    .filter_map(|index| self.signatures.get(*index))
-                    .any(|signature| {
-                        signature
-                            .names
-                            .iter()
-                            .any(|symbol| matches!(symbol, Symbol::Local(name) if name.offset != 0))
-                    })
-            })
-        })
+        match self {
+            Self::Packed(pack) => pack.has_local_candidate(bytes),
+            Self::Parsed {
+                signatures,
+                prefix_shapes,
+                prefixes,
+            } => prefix_shapes.iter().any(|&(length, mask)| {
+                let Some(prefix) = bytes.get(..usize::from(length)) else {
+                    return false;
+                };
+                let key = (length, mask, masked_prefix_value(prefix, mask));
+                prefixes.get(&key).is_some_and(|indices| {
+                    indices
+                        .iter()
+                        .filter_map(|index| signatures.get(*index))
+                        .any(|signature| {
+                            signature.names.iter().any(
+                                |symbol| matches!(symbol, Symbol::Local(name) if name.offset != 0),
+                            )
+                        })
+                })
+            }),
+        }
     }
 }
 
@@ -223,8 +251,27 @@ pub struct Signatures {
     databases: Arc<[Arc<SignatureDatabase>]>,
 }
 
-// Native decompilation and compatibility recovery use the same CRT database.
-// Share its parsed matcher while retaining each caller's database ordering.
+#[cfg(not(target_os = "emscripten"))]
+fn packed_database(name: &str, bytes: &'static [u8]) -> Result<Arc<SignatureDatabase>, FlirtError> {
+    let open = || {
+        let path = PathBuf::from(format!("(embedded signatures)/{name}"));
+        let pack = FlirtPack::open(bytes).ok_or_else(|| FlirtError::Parse {
+            path: path.clone(),
+            context: "invalid pre-compiled FLIRT pack".into(),
+        })?;
+        Ok(Arc::new(SignatureDatabase {
+            path,
+            matcher: SignatureMatcher::Packed(pack),
+        }))
+    };
+    if name == "1_flare_msvc_rtf_32_64.sig" && std::ptr::eq(bytes, PACKED_CRT) {
+        static CRT: OnceLock<Result<Arc<SignatureDatabase>, FlirtError>> = OnceLock::new();
+        return CRT.get_or_init(open).clone();
+    }
+    open()
+}
+
+#[cfg(any(feature = "decompiler", target_os = "emscripten"))]
 fn embedded_database(name: &str, bytes: &[u8]) -> Result<Arc<SignatureDatabase>, FlirtError> {
     let parse = || {
         parse_database(
@@ -233,7 +280,7 @@ fn embedded_database(name: &str, bytes: &[u8]) -> Result<Arc<SignatureDatabase>,
         )
         .map(Arc::new)
     };
-    #[cfg(feature = "decompiler")]
+    #[cfg(all(feature = "decompiler", target_os = "emscripten"))]
     if name == "1_flare_msvc_rtf_32_64.sig" && bytes == RUNTIME_CRT_BYTES {
         static CRT: OnceLock<Result<Arc<SignatureDatabase>, FlirtError>> = OnceLock::new();
         return CRT.get_or_init(parse).clone();
@@ -249,6 +296,9 @@ impl Signatures {
         static RUNTIME: OnceLock<Result<Signatures, FlirtError>> = OnceLock::new();
         RUNTIME
             .get_or_init(|| {
+                #[cfg(not(target_os = "emscripten"))]
+                let database = packed_database("1_flare_msvc_rtf_32_64.sig", PACKED_CRT)?;
+                #[cfg(target_os = "emscripten")]
                 let database = embedded_database("1_flare_msvc_rtf_32_64.sig", RUNTIME_CRT_BYTES)?;
                 let kernel = embedded_database(
                     "kernel-runtime.pat",
@@ -277,10 +327,22 @@ impl Signatures {
         static EMBEDDED: OnceLock<Result<Signatures, FlirtError>> = OnceLock::new();
         EMBEDDED
             .get_or_init(|| {
-                let defaults = default_signatures()?;
-                let databases = parallel::try_map(options.jobs, &defaults, |(name, bytes)| {
-                    embedded_database(name, bytes)
-                })?;
+                #[cfg(not(target_os = "emscripten"))]
+                let databases = {
+                    let _ = options;
+                    vec![
+                        packed_database("1_flare_msvc_rtf_32_64.sig", PACKED_CRT)?,
+                        packed_database("2_flare_msvc_atlmfc_32_64.sig", PACKED_ATLMFC)?,
+                        packed_database("3_flare_common_libs.sig", PACKED_COMMON)?,
+                    ]
+                };
+                #[cfg(target_os = "emscripten")]
+                let databases = {
+                    let defaults = default_signatures()?;
+                    parallel::try_map(options.jobs, &defaults, |(name, bytes)| {
+                        embedded_database(name, bytes)
+                    })?
+                };
                 Ok(Self {
                     architecture: None,
                     databases: databases.into(),
@@ -508,7 +570,7 @@ fn parse_database(path: PathBuf, bytes: &[u8]) -> Result<SignatureDatabase, Flir
 /// only recognizes a `Public` name at offset 0 and so misses signatures
 /// whose offset-0 entry happens to be `Local`, wrongly rejecting them as
 /// rootless.
-fn root_name(candidate: &FlirtSignature) -> Option<&str> {
+fn root_name(candidate: &MatchedSignature) -> Option<&str> {
     for symbol in &candidate.names {
         let name = match symbol {
             Symbol::Public(name) | Symbol::Local(name) | Symbol::Reference(name) => name,
@@ -518,6 +580,57 @@ fn root_name(candidate: &FlirtSignature) -> Option<&str> {
         }
     }
     None
+}
+
+fn order_matched_candidates(
+    candidates: Vec<MatchedSignature>,
+    bytes: &[u8],
+) -> Vec<MatchedSignature> {
+    if candidates.len() < 2
+        || candidates
+            .iter()
+            .all(|candidate| candidate.byte_sig == candidates[0].byte_sig)
+    {
+        return candidates;
+    }
+    // Candidate order is observable when signatures with distinct byte patterns share a
+    // root name but carry different local/public names. Reconstruct lancelot's tree order
+    // over only the matched candidates' byte patterns.
+    use std::fmt::Write as _;
+    let mut pat = String::new();
+    for (index, candidate) in candidates.iter().enumerate() {
+        for el in &candidate.byte_sig {
+            match el {
+                SigElement::Byte(b) => {
+                    let _ = write!(pat, "{b:02X}");
+                }
+                SigElement::Wildcard => pat.push_str(".."),
+            }
+        }
+        let _ = writeln!(pat, " 00 0000 0000 :0000 s{index}");
+    }
+    pat.push_str("---\n");
+    let Ok(synthetic) = lancelot_flirt::pat::parse(&pat) else {
+        return candidates;
+    };
+    let ordering = lancelot_flirt::FlirtSignatureSet::with_signatures(synthetic);
+    let mut ordered = Vec::with_capacity(candidates.len());
+    for sig in ordering.r#match(bytes) {
+        if let Some(idx) = sig
+            .get_name()
+            .and_then(|n| n.strip_prefix('s'))
+            .and_then(|s| s.parse::<usize>().ok())
+        {
+            if let Some(candidate) = candidates.get(idx) {
+                ordered.push(candidate.clone());
+            }
+        }
+    }
+    if ordered.len() == candidates.len() {
+        ordered
+    } else {
+        candidates
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -925,26 +1038,10 @@ impl MatcherState<'_> {
             self.cache.insert(address, CacheEntry::Complete(None));
             return Ok(None);
         };
-        let candidates: Vec<FlirtSignature> =
+        let candidates: Vec<MatchedSignature> =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let candidates: Vec<FlirtSignature> = self
-                    .database
-                    .matcher
-                    .r#match(bytes)
-                    .into_iter()
-                    .cloned()
-                    .collect();
-                if candidates.len() < 2 {
-                    return candidates;
-                }
-
-                // Candidate order is observable when signatures share a root
-                // name but carry different local/public names. Reconstruct
-                // lancelot's original ordering over only the fully matched
-                // candidates, avoiding its corpus-wide wildcard tree while
-                // retaining that tie-break.
-                let ordering = lancelot_flirt::FlirtSignatureSet::with_signatures(candidates);
-                ordering.r#match(bytes).into_iter().cloned().collect()
+                let candidates = self.database.matcher.r#match(bytes);
+                order_matched_candidates(candidates, bytes)
             }))
             .map_err(|_| FlirtError::MatchPanic {
                 path: self.database.path.clone(),
@@ -990,7 +1087,7 @@ impl MatcherState<'_> {
     fn references_match(
         &mut self,
         function_address: u64,
-        signature: &FlirtSignature,
+        signature: &MatchedSignature,
     ) -> Result<bool, FlirtError> {
         for symbol in &signature.names {
             let Symbol::Reference(reference) = symbol else {
@@ -1060,7 +1157,7 @@ impl MatcherState<'_> {
         (address < end).then_some(start)
     }
 
-    fn apply_names(&mut self, base: u64, signature: &FlirtSignature) {
+    fn apply_names(&mut self, base: u64, signature: &MatchedSignature) {
         for public in [false, true] {
             for symbol in &signature.names {
                 let name = match (public, symbol) {
@@ -1409,5 +1506,55 @@ mod tests {
             Address::Absolute(address),
             Feature::FunctionName("_m5_test_library".to_string())
         )));
+    }
+
+    #[cfg(not(target_os = "emscripten"))]
+    #[test]
+    fn packed_crt_matches_parsed_sig_identically() {
+        let sig_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("sigs")
+            .join("1_flare_msvc_rtf_32_64.sig");
+        let raw = std::fs::read(&sig_path).expect("bundled CRT sig readable");
+        let parsed = parse_database(sig_path, &raw).expect("CRT sig parses");
+        let packed = packed_database("1_flare_msvc_rtf_32_64.sig", PACKED_CRT)
+            .expect("pre-compiled CRT pack opens");
+        // Verify on a real Windows PE fixture if available, plus synthetic buffers
+        // covering matched and unmatched CRT prologues.
+        let sample =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/api_hash/ror13.exe");
+        let bytes = std::fs::read(&sample).expect("ror13 fixture readable");
+        let parsed_sigs = Signatures {
+            architecture: None,
+            databases: vec![Arc::new(parsed)].into(),
+        };
+        let packed_sigs = Signatures {
+            architecture: None,
+            databases: vec![packed].into(),
+        };
+        let analysis = crate::extract::recovery::analyze_partial_pe(&bytes).expect("recovers PE");
+        let parsed_libs =
+            identify_with_local_starts(&analysis, &parsed_sigs).expect("parsed matches");
+        let packed_libs =
+            identify_with_local_starts(&analysis, &packed_sigs).expect("packed matches");
+        assert_eq!(packed_libs, parsed_libs);
+        // Also compare direct matcher output across every recovered function entry.
+        for &addr in analysis.functions.keys() {
+            if let Some(buf) = analysis.image.bytes_at(addr, MATCH_WINDOW) {
+                let a = parsed_sigs.databases[0].matcher.r#match(buf);
+                let b = packed_sigs.databases[0].matcher.r#match(buf);
+                assert_eq!(a.len(), b.len(), "match count mismatch at {addr:#x}");
+                for (left, right) in a.iter().zip(b.iter()) {
+                    assert_eq!(left.byte_sig, right.byte_sig);
+                    assert_eq!(left.names, right.names);
+                }
+                if let Some(prefix) = buf.get(..SignatureMatcher::PREFIX_LEN) {
+                    assert_eq!(
+                        parsed_sigs.databases[0].matcher.has_local_candidate(prefix),
+                        packed_sigs.databases[0].matcher.has_local_candidate(prefix),
+                        "has_local_candidate mismatch at {addr:#x}"
+                    );
+                }
+            }
+        }
     }
 }

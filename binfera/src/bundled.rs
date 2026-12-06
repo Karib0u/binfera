@@ -12,6 +12,7 @@ pub const DIR: &str = "/sigs";
 
 /// Yields `Result<Cow<'static, [u8]>, String>` for the file `sigs/$name`.
 #[cfg(not(target_os = "emscripten"))]
+#[cfg_attr(not(feature = "decompiler"), allow(unused_macros))]
 macro_rules! bundled {
     ($name:literal) => {
         Ok::<std::borrow::Cow<'static, [u8]>, String>(std::borrow::Cow::Borrowed(include_bytes!(
@@ -27,6 +28,10 @@ macro_rules! bundled {
     };
 }
 
+#[cfg_attr(
+    not(any(feature = "decompiler", target_os = "emscripten")),
+    allow(unused_imports)
+)]
 pub(crate) use bundled;
 
 #[cfg(target_os = "emscripten")]
