@@ -137,6 +137,17 @@ export interface StringEntry {
   s: string;
   /** UTF-16 rather than ASCII. */
   w: boolean;
+  /** Built on the stack by the code at `a`, rather than stored in the file. */
+  stack?: StackOrigin;
+}
+
+/** Where a stack string's bytes come from; spans are `[start, end)`. */
+export interface StackOrigin {
+  /** `stack_xmm_xor`: at least one piece was decoded with an SSE XOR. */
+  kind: "stack" | "stack_xmm_xor";
+  /** The function start the scanner saw before the writes. */
+  fn?: number;
+  pieces: { code: [number, number]; data?: [number, number]; xorKey?: number }[];
 }
 
 export type FamilyMatchKind = "exact_content" | "exact_shape" | { fuzzy_band: { bands: number } };
@@ -263,6 +274,8 @@ export interface Analysis {
   strings: StringEntry[];
   /** Number found before the address-ordered display limit. */
   stringsTotal: number;
+  /** Strings the code builds on the stack; `a` is the first instruction that writes one. */
+  stackStrings?: StringEntry[];
   /** Raw bytes, sections, imports and exports; null until the file is read. */
   image: ImageInfo | null;
   /** Program entry point, when known. */

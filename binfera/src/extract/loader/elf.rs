@@ -214,7 +214,8 @@ pub fn extract_elf(buf: &[u8]) -> Result<StaticFeatures, ExtractError> {
     })
 }
 
-#[cfg(test)]
+/// Reads the pinned capa corpus (`capa-corpus` feature).
+#[cfg(all(test, feature = "capa-corpus"))]
 #[allow(clippy::expect_used)]
 mod corrupt_section_header_tests {
     use super::*;

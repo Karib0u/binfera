@@ -26,7 +26,7 @@ Use the cheapest loop that can observe the change.
 
 | Loop | Command | When | Cost |
 |---|---|---|---|
-| Inner | `cargo test -p binfera --test features_parity` | Every change | ~7 s |
+| Inner | `cargo test -p binfera --features capa-corpus --test features_parity` | Changes to feature extraction | ~7 s |
 | Mid | `python3 scripts/difftest.py --mode full --samples scripts/corpus-smoke.txt --capa-cli target/release/binfera --jobs 6` | Every commit | ~40 s |
 | Outer | Mid command with `scripts/corpus-outer.txt` | Before merge or release | ~5 min |
 
@@ -53,14 +53,29 @@ cargo test --workspace
 python3 -m unittest discover -s scripts -p 'test_*.py'
 ```
 
-`cargo test --workspace` takes ~20 s. The slow acceptance and fuzz gates are `#[ignore]`d (about 383 s of a ~402 s suite); CI runs them on Linux with `--include-ignored`; on macOS and Windows it compiles them and runs every other test.
+`cargo test --workspace` takes ~11 s and does not need `tests/testfiles/`.
+
+### Capa corpus tests
+
+The tests that read the pinned capa corpus (`tests/testfiles/`) sit behind the `capa-corpus` feature: extractor parity with capa, recovery and loader checks on real samples, and the slow acceptance and fuzz gates (`#[ignore]`d, about 383 s). Run them when the capa pin in `PINNED.md` moves, or when a change touches what they cover:
+
+```bash
+git submodule update --init tests/testfiles
+cargo test-corpus                        # alias for the workspace with the feature on
+cargo test-corpus -- --include-ignored   # plus the slow gates
+cargo test --release -p binfera -p binfera-ghidra -p binfera-cli \
+  --features binfera/decompiler,binfera-ghidra/native,binfera-cli/decompiler,binfera/capa-corpus \
+  --lib --tests                          # the native decompiler's corpus tests
+```
+
+CI runs all of them in the `difftest` job: weekly, on `workflow_dispatch`, or on a pull request with the `difftest` label. A new test that reads `tests/testfiles/` needs `#[cfg(feature = "capa-corpus")]` (or `#![cfg(...)]` for a whole file), or a plain `cargo test` stops compiling without the corpus.
 
 Branch protection requires the `CI result` check. It waits for the web, Rust, determinism, and native decompiler jobs, fails if any required job fails or is cancelled, and accepts jobs skipped by the change filters. Require this check instead of individual matrix jobs, whose platform names are absent when the matrix is skipped.
 
 Before merge or release:
 
 ```bash
-cargo test --workspace -- --include-ignored
+cargo test-corpus -- --include-ignored
 scripts/check_env.sh
 python3 scripts/difftest.py --mode full --samples scripts/corpus-outer.txt \
   --capa-cli target/release/binfera --jobs 6

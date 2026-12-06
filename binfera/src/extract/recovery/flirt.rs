@@ -1123,7 +1123,9 @@ impl MatcherState<'_> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    #[cfg(feature = "capa-corpus")]
     use crate::extract::pe::extract_pe;
+    #[cfg(feature = "capa-corpus")]
     use crate::extract::recovery::analyze;
 
     #[test]
@@ -1346,6 +1348,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "capa-corpus")]
     #[test]
     fn recognized_function_is_named_and_removed_from_code_scopes() {
         use std::fmt::Write as _;

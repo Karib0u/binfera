@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import type { Analysis } from "../types";
 import { unescapeLiteral } from "../highlight";
 import { rowFlow, ADDR_IN_ASM, asmAddress } from "../graph";
+import { stackOwner } from "../engine/strings";
 
 export function useReferences(a: Analysis) {
   const image = a.image;
@@ -69,7 +70,19 @@ export function useReferences(a: Analysis) {
     }
     return { strRefs, fnStrings };
   }, [a.settled, a.functions, a.strings]);
-  const strByAddr = useMemo(() => new Map(a.strings.map((x) => [x.a, x])), [a.strings]);
+  // Stack strings sit at the code that writes them; there is no static copy to look up.
+  const strByAddr = useMemo(() => new Map([...a.strings, ...(a.stackStrings ?? [])].map((x) => [x.a, x])), [a.strings, a.stackStrings]);
+  /** Functions start addresses, ascending. */
+  const starts = useMemo(() => [...functionAddresses].sort((x, y) => x - y), [functionAddresses]);
+  /** The stack strings each function builds. */
+  const stackByFn = useMemo(() => {
+    const m = new Map<number, typeof a.strings>();
+    for (const x of a.stackStrings ?? []) {
+      const fn = stackOwner(starts, x);
+      if (fn !== undefined) m.set(fn, [...(m.get(fn) ?? []), x]);
+    }
+    return m;
+  }, [a.stackStrings, starts]);
   // Callers of each import: the functions whose decompiled text names it.
   const importRefs = useMemo(() => {
     const m = new Map<string, number[]>();
@@ -134,5 +147,5 @@ export function useReferences(a: Analysis) {
     if (!a.settled) return [];
     return [...a.functions].map(([ad, f]) => ({ ad, f, c: (f.text ?? "").toLowerCase() }));
   }, [a.settled, a.functions]);
-  return { functionAddresses, resolve, callers, callees, strRefs, fnStrings, strByAddr, importRefs, xrefs, codeIndex };
+  return { functionAddresses, resolve, callers, callees, strRefs, fnStrings, strByAddr, stackByFn, importRefs, xrefs, codeIndex };
 }

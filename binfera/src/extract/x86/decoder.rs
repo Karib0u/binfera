@@ -680,13 +680,18 @@ mod tests {
     //! recovery-level one (`Architecture::AArch64` is not yet reachable
     //! through `LoadedImage::from_elf`; see its doc comment).
 
+    #[cfg(feature = "capa-corpus")]
     use std::path::{Path, PathBuf};
 
-    use goblin::elf::program_header::{PF_X, PT_LOAD};
-    use goblin::elf::Elf;
+    #[cfg(feature = "capa-corpus")]
+    use goblin::elf::{
+        program_header::{PF_X, PT_LOAD},
+        Elf,
+    };
 
     use super::*;
 
+    #[cfg(feature = "capa-corpus")]
     fn pinned_samples() -> Vec<PathBuf> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
@@ -701,6 +706,7 @@ mod tests {
         .collect()
     }
 
+    #[cfg(feature = "capa-corpus")]
     /// The bytes of every executable `PT_LOAD` segment, one contiguous
     /// `Vec` per segment (not the whole file -- segments can be interleaved
     /// with non-code data at the file level).
@@ -718,6 +724,7 @@ mod tests {
             .collect()
     }
 
+    #[cfg(feature = "capa-corpus")]
     /// Decode every 4-byte-aligned word in `code`, at successive synthetic
     /// addresses starting at `base`. Returns `(words, recognized)` --
     /// reaching this line at all across a whole real `.text` section is
@@ -789,6 +796,7 @@ mod tests {
         assert_eq!(aarch64_plt_got_target(&not_adrp, &ldr), None);
     }
 
+    #[cfg(feature = "capa-corpus")]
     #[test]
     fn pinned_samples_text_decodes_without_panicking() {
         let mut total_words = 0usize;

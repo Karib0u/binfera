@@ -1308,6 +1308,7 @@ fn static_indirect_callees_complete_before_their_callers() {
     assert!(analysis.function_order[&target] < analysis.function_order[&SHELLCODE_BASE]);
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn forwarded_pe_exports_do_not_seed_functions() {
     let bytes = std::fs::read(

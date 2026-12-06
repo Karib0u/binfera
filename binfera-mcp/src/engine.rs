@@ -161,6 +161,9 @@ pub struct Image {
     sections: Vec<Section>,
     pub imports: Vec<(String, String, u64)>,
     pub exports: Vec<(String, u64)>,
+    /// Strings the code builds on the stack (`stackStrings` in the image
+    /// metadata), listed after the static strings.
+    stack_strings: Vec<StringEntry>,
 }
 struct Section {
     va: u64,
@@ -173,6 +176,40 @@ pub struct StringEntry {
     pub address: u64,
     pub value: String,
     pub encoding: &'static str,
+    /// For a string the code builds on the stack: `stack` or
+    /// `stack_xmm_xor`, and where its bytes came from.
+    pub stack: Option<StackOrigin>,
+}
+
+pub struct StackOrigin {
+    pub tag: &'static str,
+    /// The function start the scanner saw, when it saw one.
+    pub func_addr: Option<u64>,
+    /// `code_span`, `rdata_span` and `xor_key` of each contributing write.
+    pub pieces: Value,
+}
+
+impl StackOrigin {
+    fn parse(entry: &Value) -> Option<(u64, String, &'static str, StackOrigin)> {
+        let tag = match entry["kind"].as_str()? {
+            "stack_xmm_xor" => "stack_xmm_xor",
+            _ => "stack",
+        };
+        let encoding = match entry["encoding"].as_str()? {
+            "utf16" => "utf16",
+            _ => "ascii",
+        };
+        Some((
+            entry["address"].as_u64()?,
+            entry["value"].as_str()?.to_string(),
+            encoding,
+            StackOrigin {
+                tag,
+                func_addr: entry["func_addr"].as_u64(),
+                pieces: entry["pieces"].clone(),
+            },
+        ))
+    }
 }
 
 impl Image {
@@ -211,11 +248,24 @@ impl Image {
                 )
             })
             .collect();
+        let stack_strings = info["stackStrings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(StackOrigin::parse)
+            .map(|(address, value, encoding, stack)| StringEntry {
+                address,
+                value,
+                encoding,
+                stack: Some(stack),
+            })
+            .collect();
         Image {
             input: Mutex::new(input),
             sections,
             imports,
             exports,
+            stack_strings,
         }
     }
 
@@ -247,6 +297,7 @@ impl Image {
                 address: va,
                 value: String::from_utf8_lossy(&ascii).into_owned(),
                 encoding: "ascii",
+                stack: None,
             });
         }
         let wide: Vec<u16> = bytes
@@ -260,10 +311,17 @@ impl Image {
             address: va,
             value: String::from_utf16_lossy(&wide),
             encoding: "utf16",
+            stack: None,
         })
     }
 
-    /// Printable runs of at least five characters in the non-executable sections.
+    /// Stack strings recovered from the code, owned by the function whose start precedes them.
+    pub fn stack_strings(&self) -> &[StringEntry] {
+        &self.stack_strings
+    }
+
+    /// Printable runs of at least five characters in the non-executable sections, then the
+    /// strings the code builds on the stack.
     pub fn scan_strings(&self, limit: usize) -> Vec<StringEntry> {
         let mut out = Vec::new();
         for s in self
@@ -286,6 +344,7 @@ impl Image {
                         value: String::from_utf8_lossy(&data[i..i + ascii_run.min(400)])
                             .into_owned(),
                         encoding: "ascii",
+                        stack: None,
                     });
                     i += ascii_run + 1;
                     continue;
@@ -307,12 +366,28 @@ impl Image {
                         address: s.va + i as u64,
                         value,
                         encoding: "utf16",
+                        stack: None,
                     });
                     i += wide_run * 2 + 2;
                     continue;
                 }
                 i += 1;
             }
+        }
+        for entry in &self.stack_strings {
+            if out.len() >= limit {
+                break;
+            }
+            out.push(StringEntry {
+                address: entry.address,
+                value: entry.value.clone(),
+                encoding: entry.encoding,
+                stack: entry.stack.as_ref().map(|o| StackOrigin {
+                    tag: o.tag,
+                    func_addr: o.func_addr,
+                    pieces: o.pieces.clone(),
+                }),
+            });
         }
         out
     }
@@ -939,6 +1014,35 @@ pub(crate) fn run_cached(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stack_strings_from_image_metadata_follow_static_strings() {
+        let mut file = NamedTempFile::new().unwrap();
+        std::io::Write::write_all(&mut file, b"\0static text\0").unwrap();
+        let info = serde_json::json!({
+            "sections": [{"va": 0x2000, "off": 0, "size": 13, "perms": "r--"}],
+            "stackStrings": [{
+                "value": "CreateRemoteThread",
+                "encoding": "ascii",
+                "kind": "stack_xmm_xor",
+                "address": 0x1010,
+                "func_addr": 0x1000,
+                "pieces": [{"code_span": {"start": 0x1010, "end": 0x1030},
+                            "rdata_span": {"start": 0x2000, "end": 0x2010}, "xor_key": 90}],
+            }],
+        });
+        let image = Image::parse(file, &info);
+        let strings = image.scan_strings(10);
+        let values: Vec<&str> = strings.iter().map(|s| s.value.as_str()).collect();
+        assert_eq!(values, ["static text", "CreateRemoteThread"]);
+        let stack = strings[1].stack.as_ref().unwrap();
+        assert_eq!(stack.tag, "stack_xmm_xor");
+        assert_eq!(stack.func_addr, Some(0x1000));
+        assert_eq!(image.stack_strings().len(), 1);
+        assert!(strings[0].stack.is_none());
+        // the limit applies to both kinds together
+        assert_eq!(image.scan_strings(1).len(), 1);
+    }
 
     #[cfg(unix)]
     #[test]

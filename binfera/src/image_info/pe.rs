@@ -12,6 +12,8 @@ pub(super) fn inspect(bytes: &[u8]) -> Result<ImageInfo, ImageError> {
     let managed = crate::extract::dotnet::looks_like_dotnet_pe(bytes);
     if managed {
         info.arch = Some("cil".into());
+        // CIL is not machine code.
+        info.stack_strings.clear();
     } else if matches!(image.architecture, Architecture::X86 | Architecture::X64) {
         info.fid_arch = info.arch.clone();
     }

@@ -118,7 +118,8 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
   // Trusted symbols from a BXFAM003 pack name what nothing else names; analyst and file names stay on top.
   useMemo(() => notes.setTrustedNames(trustedNames(a.family)), [a.family]);
   const { byFn, fileLevel } = useFunctionRules(a, containment);
-  const indicators = useMemo(() => extractIndicators(a.strings), [a.strings]);
+  // Stack strings are where malware keeps the indicators it hides from a static strings dump.
+  const indicators = useMemo(() => extractIndicators([...a.strings, ...(a.stackStrings ?? [])]), [a.strings, a.stackStrings]);
   // Every place visited is a browser history entry, so the toolbar arrows, browser Back and a phone's back gesture agree.
   const [loc, setLoc] = useState<Loc>(() => locOf(initial.sel));
   const { sel, tab, detail } = loc;
@@ -356,7 +357,7 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
   const listShownWidth = compact ? Math.min(listWidth, 190) : tight ? Math.min(listWidth, 230) : listWidth;
 
   // Cross-references are derived from the decompiled text: any identifier or hex literal that names a function.
-  const { resolve, callers, callees, strRefs, fnStrings, strByAddr, importRefs, xrefs, codeIndex } = useReferences(a);
+  const { resolve, callers, callees, strRefs, fnStrings, strByAddr, stackByFn, importRefs, xrefs, codeIndex } = useReferences(a);
   /** The imported APIs each function calls, by name. */
   const apisByFn = useMemo(() => {
     const m = new Map<number, string[]>();
@@ -700,7 +701,7 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
       if (++c >= 10) break;
     }
     c = 0;
-    for (const x of a.strings) {
+    for (const x of [...a.strings, ...(a.stackStrings ?? [])]) {
       if (!x.s.toLowerCase().includes(n)) continue;
       out.push({ kind: "string", title: x.s.length > 90 ? x.s.slice(0, 90) + "…" : x.s, detail: hex(x.a), run: () => openStringAt(x.a) });
       if (++c >= 15) break;
@@ -1218,7 +1219,7 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
   const functionProps = (at: number, here: number | null, nav?: (va: number) => void): FnViewProps => ({
     a, address: at, cursor: here, rules: byFn.get(at) ?? [], origin: originIndex.byAddress.get(at), resolve, onGoto: nav ?? setSel, mobile,
     onBack: () => { if (canBack) back(); else push({ ...loc, tab: "functions", detail: false }); },
-    strings: (fnStrings.get(at) ?? []).map((v) => strByAddr.get(v)!).filter(Boolean),
+    strings: [...(fnStrings.get(at) ?? []).map((v) => strByAddr.get(v)!).filter(Boolean), ...(stackByFn.get(at) ?? [])],
     onString: (s) => openString(s, nav),
     callers: callers.get(at), callees: callees.get(at), callersOf: (ad) => callers.get(ad), calleesOf: (ad) => callees.get(ad), apisOf: (ad) => apisByFn.get(ad), xrefsReady: a.settled,
     strAt: strAtVa, textAt: textAtVa, onCursor: nav ?? setCursor, isData: dataAt, onData: (va) => openData(va, nav), slot,

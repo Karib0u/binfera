@@ -1,5 +1,33 @@
 import type { StringEntry } from "../types";
-import type { ImageInfo } from "./image";
+import type { ImageInfo, RawStackString } from "./image";
+
+/** Stack strings from the engine's metadata, in the strings list's shape. */
+export function stackStrings(raw: RawStackString[] | undefined): StringEntry[] {
+  return (raw ?? []).map((x) => ({
+    a: x.address, s: x.value, w: x.encoding === "utf16",
+    stack: {
+      kind: x.kind, fn: x.func_addr,
+      pieces: x.pieces.map((p) => ({
+        code: [p.code_span.start, p.code_span.end],
+        data: p.rdata_span ? [p.rdata_span.start, p.rdata_span.end] : undefined,
+        xorKey: p.xor_key,
+      })),
+    },
+  }));
+}
+
+/**
+ * The function that builds a stack string: the closest function start at or before its first write,
+ * else the start the scanner saw. `starts` is ascending.
+ */
+export function stackOwner(starts: number[], x: StringEntry): number | undefined {
+  let lo = 0, hi = starts.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (starts[mid] <= x.a) lo = mid + 1; else hi = mid; }
+  return lo > 0 ? starts[lo - 1] : x.stack?.fn;
+}
+
+/** A row's identity in string lists: address plus kind, as stack strings sit at code addresses. */
+export const stringKey = (x: StringEntry) => x.a + (x.stack ? "s" : x.w ? "w" : "a");
 
 const MAX_STRINGS = 20000;
 const MIN = 5;

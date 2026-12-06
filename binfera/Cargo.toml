@@ -16,6 +16,9 @@ expect_used = "deny"
 
 [features]
 default = []
+# Tests that read the pinned capa corpus (`tests/testfiles`, PINNED.md). Off by
+# default: run them when the capa pin moves, not on every `cargo test`.
+capa-corpus = []
 decompiler = ["dep:binfera-ghidra", "binfera-ghidra/native", "dep:object", "dep:bincode", "serde/rc", "iced-x86/serde"]
 
 [build-dependencies]

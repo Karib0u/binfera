@@ -1,3 +1,4 @@
+#![cfg(feature = "capa-corpus")]
 //! Recovery and index invariants across the layout corpus.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]

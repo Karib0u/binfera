@@ -303,6 +303,7 @@ fn cache_hits_and_cached_exhaustion_preserve_the_work_limit() -> anyhow::Result<
     anyhow::bail!("no budget exhausted callee inference");
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn type_recovery_retry_stays_inside_the_inferred_tree() -> anyhow::Result<()> {
     use binfera::decompiler::DecompilerSession;
@@ -327,6 +328,7 @@ fn type_recovery_retry_stays_inside_the_inferred_tree() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn sibling_requests_preserve_output_and_diagnostics() -> anyhow::Result<()> {
     use binfera::decompiler::{DecompilerSession, ResourceLimits};

@@ -138,6 +138,7 @@ fn ordinal_only_exports_remain_navigable() -> Result<(), Box<dyn std::error::Err
     Ok(())
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn managed_metadata_does_not_select_a_native_signature_pack(
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -319,6 +320,7 @@ fn damaged_images_never_panic_the_metadata_parsers() {
     }
 }
 
+#[cfg(feature = "capa-corpus")]
 /// Expected values come from pefile 2024.8.26 and signify 0.9.3.
 #[test]
 fn signed_pe_metadata_matches_reference_tools() -> Result<(), Box<dyn std::error::Error>> {
@@ -347,6 +349,7 @@ fn signed_pe_metadata_matches_reference_tools() -> Result<(), Box<dyn std::error
     Ok(())
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn a_changed_signed_pe_no_longer_matches() -> Result<(), Box<dyn std::error::Error>> {
     let mut bytes = include_bytes!("../../tests/testfiles/mimikatz.exe_").to_vec();

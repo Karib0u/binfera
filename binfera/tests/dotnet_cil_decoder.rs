@@ -1,3 +1,4 @@
+#![cfg(feature = "capa-corpus")]
 //! CIL decoder acceptance: instruction and block counts per method match a
 //! committed `dncil` dump.
 //! The oracle (`binfera/tests/fixtures/dotnet/cil_dump.json`) is generated

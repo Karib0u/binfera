@@ -17,6 +17,10 @@ struct Vector {
 
 fn check_vectors(root: &Path, vectors: &str) -> Result<(), Box<dyn Error>> {
     for case in serde_json::from_str::<Vec<Vector>>(vectors)? {
+        // The pinned capa corpus is opt-in; the in-repo vectors always run.
+        if cfg!(not(feature = "capa-corpus")) && case.path.starts_with("tests/testfiles/") {
+            continue;
+        }
         let bytes = std::fs::read(root.join(&case.path))
             .map_err(|error| format!("{}: {error}", case.path))?;
         assert_eq!(

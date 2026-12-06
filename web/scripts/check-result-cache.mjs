@@ -109,6 +109,7 @@ const mocksUrl = moduleUrl(`
   export const removeFamilyOverlay = () => {};
   export const loadAssets = async () => ({ module: {}, data: () => ({}), rules: {} });
   export const extractStrings = () => ({ strings: [{ a: 10, s: "example", w: false }], total: 24567 });
+  export const stackStrings = () => [];
   export const summarizeCapa = json => json;
   export const createImage = () => null;
   export async function runEngine(req, onLine, signal) {

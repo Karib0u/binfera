@@ -1,3 +1,4 @@
+#![cfg(feature = "capa-corpus")]
 //! Item 42 of the IDA audit: every managed method with a body gets a named IL listing.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]

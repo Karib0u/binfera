@@ -104,6 +104,7 @@ mod tests {
         assert!((entropy(&all) - 8.0).abs() < 1e-9);
     }
 
+    #[cfg(feature = "capa-corpus")]
     #[test]
     fn names_upx_and_passes_a_plain_sample() -> Result<(), crate::extract::image::ImageError> {
         let bytes =

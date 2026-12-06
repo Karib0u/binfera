@@ -8,9 +8,11 @@ use binfera::extract::image::LoadedImage;
 
 /// Go 1.27, Windows x86-64, the register ABI; source and build command beside it.
 const REGISTER_ABI: &[u8] = include_bytes!("fixtures/go/register_abi.exe");
+#[cfg(feature = "capa-corpus")]
 /// Go 1.16.2, Windows x86-64: the stack ABI, from before Go 1.17.
 const STACK_ABI_X64: &[u8] =
     include_bytes!("../../tests/testfiles/4122acca2f9ea98fc3f3ad040688e4ce.exe_");
+#[cfg(feature = "capa-corpus")]
 /// Go 1.22.1, Linux i386: the stack ABI, which 386 keeps.
 const I386_ELF: &[u8] = include_bytes!(
     "../../tests/testfiles/3da7c2c70a2d93ac4643f20339d5c7d61388bddd77a4a5fd732311efad78e535.elf_"
@@ -146,6 +148,7 @@ fn earlier_batch_functions_do_not_change_global_labels() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn stack_abi_before_go_1_17() -> anyhow::Result<()> {
     let mut session = DecompilerSession::from_pe(STACK_ABI_X64)?;
@@ -194,6 +197,7 @@ fn stack_abi_before_go_1_17() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn i386_elf_uses_the_stack_abi() -> anyhow::Result<()> {
     let mut session = DecompilerSession::from_bytes(I386_ELF)?;

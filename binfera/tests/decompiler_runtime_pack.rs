@@ -1,3 +1,4 @@
+#![cfg(feature = "capa-corpus")]
 //! The Windows API prototype pack can be supplied at runtime (the browser build embeds none).
 //! Native builds embed it, so supplying the same bytes must change nothing, and supplying an empty
 //! one must leave imports untyped without failing.

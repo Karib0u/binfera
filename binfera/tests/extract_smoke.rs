@@ -1,3 +1,4 @@
+#![cfg(feature = "capa-corpus")]
 //! File-scope smoke tests: run the PE/ELF extractors against a couple of real
 //! corpus samples and sanity-check the shapes of what comes out. The
 //! quantitative parity check against Python capa is

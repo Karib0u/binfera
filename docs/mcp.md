@@ -79,8 +79,8 @@ There are no workflows to learn. Ask in plain words:
 | `get_overview`, `get_capabilities` | File structure, packing diagnosis under `image.packed`, capability matches and a Code Origin summary when a pack is available. |
 | `get_code_origin` | Pack info, the four-way code breakdown, top families and trusted sources. Set `include_functions` to include up to 20 malware-attributed functions. |
 | `list_functions` | Filter by documentation or code origin (`malware`, `shared`, `unique`, `trusted`), sort by `importance` or `bottom_up`, search. |
-| `get_function`, `get_references` | Pseudocode with annotations, strings, callers and callees. |
-| `search_symbols` | Search names, imports, exports and strings. |
+| `get_function`, `get_references` | Pseudocode with annotations, strings, stack strings, callers and callees. |
+| `search_symbols` | Search names, imports, exports and strings, including stack strings. |
 | `emulate_function`, `emulate_call_sites` | Run a function in the [emulator](emulation.md). |
 | `apply_annotations` | Rename functions and variables, add comments, star functions. |
 | `undo_ai_run` | Revert one agent run. |
@@ -91,6 +91,8 @@ For native binaries, `list_functions` and `get_function` work while the backgrou
 The server uses the [default Code Origin packs](cli.md#code-origin), including layered packs from `BINFERA_FAMILY_PACKS`, and caches matches per binary and pack set. With a pack installed, `list_functions` and `get_function` include attribution for fingerprinted functions. The `undocumented` filter excludes trusted code from the pack along with library and symbol-named functions.
 
 With compatible packs, `get_code_origin` and the Code Origin section of `get_overview` include the calibrated `verdict`. A match reports its family, confidence, evidence basis and reasons. An abstention reports its reason. The family code matches and string origin fields describe the underlying attribution.
+
+Strings that the code builds on the stack are recovered statically, without emulation: immediate and register stores to `[rsp/rbp/esp/ebp + disp]`, SSE loads from data XORed with a mask and stored to the stack (x86, x64), and `MOVZ`/`MOVK` values stored with `STR`/`STUR`/`STP` (AArch64). `search_symbols` lists them as strings tagged `stack` or `stack_xmm_xor`, with the function that builds them under `referenced_by` and each piece's `code_span`, `rdata_span` and `xor_key`. `get_function` lists the ones a function builds under `stack_strings`.
 
 With a `BXFAM003` pack, an unnamed Trusted function shows the pack's trusted symbol as its name, marked `name_source: "pack_trusted"`. `get_code_origin` adds a `string_origin` summary, and `search_symbols` accepts `string_origin` and `hide_trusted` to filter strings. String Reuse never changes the code families or their confidence.
 

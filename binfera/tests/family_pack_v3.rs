@@ -662,6 +662,7 @@ fn extracted_strings_feed_the_matcher() -> TestResult {
     Ok(())
 }
 
+#[cfg(feature = "capa-corpus")]
 /// Reads a real `BXFAM002` pack when `BINFERA_LIVE_FAMILY_PACK` names one. Packs are never
 /// committed to this repository.
 #[test]

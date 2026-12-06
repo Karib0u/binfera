@@ -10,7 +10,7 @@ async function load(path) {
 }
 
 const { createImage } = await load("../src/engine/image.ts");
-const { extractStrings, textAt } = await load("../src/engine/strings.ts");
+const { extractStrings, textAt, stackStrings, stackOwner, stringKey } = await load("../src/engine/strings.ts");
 const { buildCfg, linesWithSetup, operandNote } = await load("../src/graph.ts");
 
 // Header-free input proves these helpers depend on supplied mappings, including slice offsets.
@@ -31,6 +31,16 @@ assert.equal(image.sectionAt(0x100000020)?.name, "__TEXT,__cstring");
 assert.deepEqual(extractStrings(bytes, image), { strings: [{ a: 0x100000000, s: "mapped string", w: false }], total: 1 });
 const many = new TextEncoder().encode("hello\0".repeat(20005));
 const capped = extractStrings(many, { offToVa: off => many.length - off });
+
+// Stack strings from the engine's metadata: code-addressed, with provenance, owned by the closest function start.
+const [stack] = stackStrings([{ value: "CreateRemoteThread", encoding: "ascii", kind: "stack_xmm_xor", address: 0x1010, func_addr: 0x1000,
+  pieces: [{ code_span: { start: 0x1010, end: 0x1030 }, rdata_span: { start: 0x2000, end: 0x2010 }, xor_key: 0x5a }] }]);
+assert.deepEqual(stack, { a: 0x1010, s: "CreateRemoteThread", w: false,
+  stack: { kind: "stack_xmm_xor", fn: 0x1000, pieces: [{ code: [0x1010, 0x1030], data: [0x2000, 0x2010], xorKey: 0x5a }] } });
+assert.deepEqual(stackStrings(undefined), []);
+assert.equal(stackOwner([0x900, 0x1008, 0x2000], stack), 0x1008);
+assert.equal(stackOwner([], stack), 0x1000);
+assert.notEqual(stringKey(stack), stringKey({ a: 0x1010, s: "x", w: false }));
 assert.equal(capped.total, 20005);
 assert.equal(capped.strings.length, 20000);
 assert.equal(capped.strings[0].a, 6);

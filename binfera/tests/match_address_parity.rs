@@ -1,3 +1,4 @@
+#![cfg(feature = "capa-corpus")]
 //! Exact rule and address regressions against the immutable capa 10.0.0 index.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

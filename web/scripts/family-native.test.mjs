@@ -82,6 +82,7 @@ const other = moduleUrl(`
   export const writeResults = async () => {};
   export const forgetResults = async () => {};
   export const extractStrings = () => ({ strings: [], total: 0 });
+  export const stackStrings = () => [];
   export const summarizeCapa = (json) => json;
   export const createImage = () => null;
 `);

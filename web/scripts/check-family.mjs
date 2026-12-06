@@ -126,6 +126,7 @@ const mocksUrl = moduleUrl(`
   export const addFamilyOverlay = (_bytes, name) => { overlays.push(name); };
   export const removeFamilyOverlay = (i) => { overlays.splice(i, 1); };
   export const extractStrings = () => ({ strings: [], total: 0 });
+  export const stackStrings = () => [];
   export const summarizeCapa = (json) => json;
   export const createImage = () => null;
   export const loadAssets = async () => ({ module: {}, data: () => ({}), rules: {} });
