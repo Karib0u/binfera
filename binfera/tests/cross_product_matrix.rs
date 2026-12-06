@@ -1,3 +1,4 @@
+#![cfg(feature = "capa-corpus")]
 //! Cross-product acceptance: all input shapes coexist. Run each of x86/x64
 //! PE, x86/x64 ELF, x86_64 Mach-O, AArch64
 //! ELF/Mach-O/PE, .NET, sc32/sc64, and freeze (static + dynamic) through:

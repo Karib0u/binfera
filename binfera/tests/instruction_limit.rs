@@ -1,3 +1,4 @@
+#![cfg(feature = "capa-corpus")]
 //! The instruction limit refuses a large image instead of running out of memory. The limit is
 //! process-wide, so this test has a binary of its own.
 

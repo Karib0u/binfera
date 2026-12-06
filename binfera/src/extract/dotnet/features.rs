@@ -686,6 +686,7 @@ pub fn extract_dotnet_from_pe(
 mod tests {
     use super::*;
 
+    #[cfg(feature = "capa-corpus")]
     #[test]
     fn format_features_are_global_only() {
         let bytes = include_bytes!(

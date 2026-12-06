@@ -2,12 +2,16 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[cfg(feature = "capa-corpus")]
 use std::path::{Path, PathBuf};
 
-use binfera::extract::image::{Architecture, ImageFormat, LoadedImage};
+use binfera::extract::image::LoadedImage;
+#[cfg(feature = "capa-corpus")]
+use binfera::extract::image::{Architecture, ImageFormat};
 
 mod common;
 
+#[cfg(feature = "capa-corpus")]
 fn testfiles_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
@@ -15,6 +19,7 @@ fn testfiles_dir() -> PathBuf {
         .join("testfiles")
 }
 
+#[cfg(feature = "capa-corpus")]
 fn load(name: &str) -> LoadedImage {
     let path = testfiles_dir().join(name);
     let bytes =
@@ -22,6 +27,7 @@ fn load(name: &str) -> LoadedImage {
     LoadedImage::parse(&bytes).unwrap_or_else(|error| panic!("loading {}: {error}", path.display()))
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn pe_mapping_bindings_and_entry_decode() {
     let image = load("Practical Malware Analysis Lab 01-01.exe_");
@@ -44,6 +50,7 @@ fn pe_mapping_bindings_and_entry_decode() {
     assert_eq!(instruction.bytes.len(), instruction.x86_instruction().len());
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn elf_mapping_bindings_and_entry_decode() {
     let image = load("microsocks.elf_");
@@ -63,6 +70,7 @@ fn elf_mapping_bindings_and_entry_decode() {
     image.decode_at(entry).expect("entry instruction decodes");
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn elf_relative_relocations_rebase_switch_operands_and_entries() {
     use binfera::extract::recovery::{analyze_with_backend, RecoveryBackend};
@@ -93,6 +101,7 @@ fn elf_relative_relocations_rebase_switch_operands_and_entries() {
     assert!(!analysis.functions.contains_key(&0x20036dc));
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn elf_compatibility_only_binds_reference_import_relocation_types() {
     use binfera::extract::recovery::{analyze_with_backend, RecoveryBackend};
@@ -149,6 +158,7 @@ fn elf_compatibility_only_binds_reference_import_relocation_types() {
     assert!(unsupported > 0);
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn delay_imported_ordinals_are_named_from_the_ordinal_database() {
     // `ws2_32` ordinal 6 is `getsockname`. Vivisect's PE parser resolves a
@@ -163,6 +173,7 @@ fn delay_imported_ordinals_are_named_from_the_ordinal_database() {
     );
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn pe_loader_matches_vivisect_execute_rules() {
     let code_characteristic = load("f0a6a1bd6d760497623611e8297a81df.exe_");
@@ -201,6 +212,7 @@ fn pe_loader_matches_vivisect_execute_rules() {
     );
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn pe_loader_exposes_zero_fill_and_dead_data() {
     let zero_fill = load("Practical Malware Analysis Lab 03-02.dll_");
@@ -232,6 +244,7 @@ fn pe_loader_exposes_zero_fill_and_dead_data() {
     assert!(dead.bytes_at(resources.address, 1).is_some());
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn embedded_pe_overlay_is_dead_data_for_candidate_discovery() {
     let image = load("0596c4ea5aa8def47f22c85d75aaca95.exe_");
@@ -243,6 +256,7 @@ fn embedded_pe_overlay_is_dead_data_for_candidate_discovery() {
     assert!(image.decode_at(0x1072db9).is_ok());
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn resource_directory_does_not_hide_executable_packer_code() {
     let image = load("0cd2b334aede270b14868db28211cde3.exe_");
@@ -253,6 +267,7 @@ fn resource_directory_does_not_hide_executable_packer_code() {
     assert_eq!(image.decode_at(0x531cb3).unwrap().bytes, [0x60]);
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn an_explicit_empty_lookup_table_does_not_fall_back_to_the_iat() {
     let mut bytes =
@@ -274,6 +289,7 @@ fn an_explicit_empty_lookup_table_does_not_fall_back_to_the_iat() {
         .any(|name| name == "GetProcAddress"));
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn every_layout_gate_input_loads_and_decodes_executable_bytes() {
     let corpus_path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -295,6 +311,7 @@ fn every_layout_gate_input_loads_and_decodes_executable_bytes() {
     }
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn a_rich_header_without_its_dans_start_does_not_refuse_the_file() {
     let path = testfiles_dir().join("Practical Malware Analysis Lab 01-01.exe_");

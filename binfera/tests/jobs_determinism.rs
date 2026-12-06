@@ -17,15 +17,19 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use binfera::capabilities::{find_static_capabilities, MatchingRuleSet};
-use binfera::extract::elf::extract_elf;
-use binfera::extract::flirt::enrich_static_features;
-use binfera::extract::pe::extract_pe;
-use binfera::extract::recovery::{analyze, Analysis};
-use binfera::extract::{looks_like_elf, looks_like_pe};
+#[cfg(feature = "capa-corpus")]
+use binfera::extract::{
+    elf::extract_elf,
+    flirt::enrich_static_features,
+    looks_like_elf, looks_like_pe,
+    pe::extract_pe,
+    recovery::{analyze, Analysis},
+};
 use binfera::freeze::StaticFeatures;
 use binfera::parallel::{AnalysisOptions, Jobs};
 use binfera::rules::{load_rule_directory, Rule};
 
+#[cfg(feature = "capa-corpus")]
 /// One PE and one x86/x64 ELF, both large enough to have hundreds of
 /// functions to distribute -- a two-function sample would take the serial
 /// path in `parallel::try_map` and prove nothing. The AArch64 sample adds
@@ -58,6 +62,7 @@ fn job_counts() -> Vec<Jobs> {
     counts
 }
 
+#[cfg(feature = "capa-corpus")]
 fn analyze_sample(name: &str) -> (Vec<u8>, Analysis) {
     let path = workspace_root().join("tests/testfiles").join(name);
     let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
@@ -65,6 +70,7 @@ fn analyze_sample(name: &str) -> (Vec<u8>, Analysis) {
     (bytes, analysis)
 }
 
+#[cfg(feature = "capa-corpus")]
 fn extract(bytes: &[u8], analysis: &Analysis, options: &AnalysisOptions) -> StaticFeatures {
     let mut features = if looks_like_pe(bytes) {
         extract_pe(bytes).expect("PE file features extract")
@@ -84,10 +90,12 @@ fn extract(bytes: &[u8], analysis: &Analysis, options: &AnalysisOptions) -> Stat
 /// from `Vec`s and `BTreeMap`s, so `Debug` is a faithful, ordered rendering of
 /// every feature and address in it -- including the *order* of the per-scope
 /// feature vectors, which is what a bad parallel join would disturb.
+#[cfg(feature = "capa-corpus")]
 fn fingerprint(features: &StaticFeatures) -> String {
     format!("{features:?}")
 }
 
+#[cfg(feature = "capa-corpus")]
 fn ruleset() -> MatchingRuleSet {
     let rules: Vec<Rule> =
         load_rule_directory(&workspace_root().join("rules"), &AnalysisOptions::SERIAL)
@@ -121,6 +129,7 @@ fn rule_loading_is_independent_of_job_count() {
     }
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn extraction_is_independent_of_job_count() {
     for name in SAMPLES {
@@ -149,6 +158,7 @@ fn extraction_is_independent_of_job_count() {
     }
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn the_result_document_is_independent_of_job_count() {
     let ruleset = ruleset();
@@ -175,6 +185,7 @@ fn the_result_document_is_independent_of_job_count() {
 /// `-j` prints, which is what J2 actually gates on. Comparing the raw
 /// `MatchResults` would compare a `HashMap`, whose iteration order is
 /// unstable for reasons that have nothing to do with threads.
+#[cfg(feature = "capa-corpus")]
 fn render(
     ruleset: &MatchingRuleSet,
     features: &StaticFeatures,

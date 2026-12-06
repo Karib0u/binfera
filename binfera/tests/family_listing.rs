@@ -45,6 +45,7 @@ fn assert_same_listing(name: &str, bytes: &[u8]) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn x86_pe_fingerprints_match_the_decompiler_listing() -> anyhow::Result<()> {
     assert_same_listing(
@@ -69,6 +70,7 @@ fn arm64_pe_fingerprints_match_the_decompiler_listing() -> anyhow::Result<()> {
     )
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn i386_elf_fingerprints_match_the_decompiler_listing() -> anyhow::Result<()> {
     assert_same_listing(
@@ -79,6 +81,7 @@ fn i386_elf_fingerprints_match_the_decompiler_listing() -> anyhow::Result<()> {
     )
 }
 
+#[cfg(feature = "capa-corpus")]
 /// `cargo test --features decompiler --test family_listing -- --ignored --nocapture` reports how
 /// far the two listings differ on every sample in `tests/testfiles`, or in `BINFERA_LISTING_DIR`.
 #[test]

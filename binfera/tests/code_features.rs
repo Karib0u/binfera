@@ -1,3 +1,4 @@
+#![cfg(feature = "capa-corpus")]
 //! Smoke test: instruction/basic-block/function feature
 //! extraction must never panic across the layout corpus (PE32/PE32+/
 //! ELF32/ELF64, packed/unpacked), and every populated scope must carry the

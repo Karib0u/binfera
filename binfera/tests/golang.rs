@@ -1,13 +1,17 @@
 //! The Go function table and build information on real binaries, one per table layout.
 use binfera::extract::image::LoadedImage;
+#[cfg(feature = "capa-corpus")]
 use binfera::extract::recovery::{self, SeedKind};
-use binfera::golang::{self, pclntab::Layout, GoVersion};
+#[cfg(feature = "capa-corpus")]
+use binfera::golang::pclntab::Layout;
+use binfera::golang::{self, GoVersion};
 
 fn read(sample: &[u8]) -> anyhow::Result<golang::GoBinary> {
     let image = LoadedImage::parse(sample)?;
     golang::parse(&image).ok_or_else(|| anyhow::anyhow!("not a Go binary"))
 }
 
+#[cfg(feature = "capa-corpus")]
 fn named(go: &golang::GoBinary, name: &str) -> Option<u64> {
     go.functions
         .functions
@@ -16,6 +20,7 @@ fn named(go: &golang::GoBinary, name: &str) -> Option<u64> {
         .map(|function| function.entry)
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn capability_recovery_uses_go_function_table() -> anyhow::Result<()> {
     for sample in [
@@ -34,6 +39,7 @@ fn capability_recovery_uses_go_function_table() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "capa-corpus")]
 struct Case {
     sample: &'static [u8],
     version: GoVersion,
@@ -44,6 +50,7 @@ struct Case {
     entry: Option<u64>,
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn reads_each_table_layout() -> anyhow::Result<()> {
     let cases = [
@@ -126,6 +133,7 @@ fn a_c_program_is_not_go() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn garbled_116_layout_uses_register_stack_checks_only_without_a_version() -> anyhow::Result<()> {
     use binfera::extract::image::Architecture;

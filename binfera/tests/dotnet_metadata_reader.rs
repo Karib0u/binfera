@@ -1,3 +1,4 @@
+#![cfg(feature = "capa-corpus")]
 //! Metadata-reader acceptance: table row counts for all 8 samples match a
 //! committed dump from pinned
 //! `dnfile`". The oracle (`binfera/tests/fixtures/dotnet/table_counts.json`)

@@ -82,6 +82,7 @@ fn unrelated_driver_module_keeps_unknown_prototype() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn real_x86_driver_uses_fastcall_completion_and_stdcall_device_creation() -> anyhow::Result<()> {
     let sample = include_bytes!("../../tests/testfiles/Practical Malware Analysis Lab 10-03.sys_");

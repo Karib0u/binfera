@@ -158,6 +158,7 @@ fn coff_ignores_data_debug_undefined_and_invalid_names() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn coff_reads_real_mingw_symbols() -> anyhow::Result<()> {
     for (bytes, address, name) in [

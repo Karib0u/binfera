@@ -17,6 +17,8 @@ workspace = true
 [features]
 default = []
 decompiler = ["binfera/decompiler"]
+# See binfera's `capa-corpus`.
+capa-corpus = ["binfera/capa-corpus"]
 
 [dependencies]
 binfera = { path = "../binfera" }

@@ -3,6 +3,7 @@ use binfera::decompiler::{DecompilerSession, ResourceLimits, ValueType};
 
 const FIXTURE: &[u8] = include_bytes!("../../tests/decompiler/fixtures.dll");
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn corpus_privilege_function_preserves_return_and_stack_arguments() -> anyhow::Result<()> {
     let sample = include_bytes!("../../tests/testfiles/071f2d1c4c2201ee95ffe2aa965000f5f615a11a12d345e33b9fb060e5597740.dll_");
@@ -33,6 +34,7 @@ fn corpus_privilege_function_preserves_return_and_stack_arguments() -> anyhow::R
     Ok(())
 }
 
+#[cfg(feature = "capa-corpus")]
 /// `mov esi,[IAT slot]` before a loop and `call esi` inside it: the register is a merge of reads of
 /// the slot, and the call must still resolve to the import with its prototype.
 #[test]
@@ -56,6 +58,7 @@ fn register_loaded_from_an_import_slot_resolves_to_the_import() -> anyhow::Resul
     Ok(())
 }
 
+#[cfg(feature = "capa-corpus")]
 /// The start-up code stores `__exit` in a global once and nothing else writes it; the call through
 /// that global is a call to the function, and being a no-return one it ends the function.
 #[test]
@@ -69,11 +72,13 @@ fn a_global_that_only_ever_holds_one_function_is_called_directly() -> anyhow::Re
     Ok(())
 }
 
+#[cfg(feature = "capa-corpus")]
 /// The text without whitespace, so an expectation does not depend on where the printer wraps a line.
 fn squeeze(text: &str) -> String {
     text.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
+#[cfg(feature = "capa-corpus")]
 /// WinINet and Toolhelp are in no Ghidra archive; the Win32 metadata pack
 /// (scripts/decompiler_types/pack_win32_metadata.py) types their calls with named parameters.
 #[test]
@@ -140,6 +145,7 @@ fn win32_metadata_types_wininet_and_toolhelp_calls() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "capa-corpus")]
 /// `ntdll` exports are in no Ghidra archive; the phnt prototypes (scripts/decompiler_types/README.md,
 /// "Native API") type the call, and its information class prints as the enumeration's constant.
 #[test]
@@ -162,6 +168,7 @@ fn phnt_types_a_native_api_call() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "capa-corpus")]
 /// `msvcrt.dll` exports `operator new` and `operator delete` under their decorated names, which no
 /// pack holds. The decoration (`??2@YAPAXI@Z`: cdecl, `void *` result, one `unsigned int`) gives the
 /// prototype, so the result needs no cast and the argument is a pointer.
@@ -187,6 +194,7 @@ fn decorated_cpp_imports_of_a_system_dll_are_typed_from_their_names() -> anyhow:
     Ok(())
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn explicitly_selected_unrecovered_wrapper_keeps_its_boundary() -> anyhow::Result<()> {
     let sample = include_bytes!("../../tests/testfiles/03b236b23b1ec37c663527c1f53af3fe.dll_");
@@ -210,6 +218,7 @@ fn explicitly_selected_unrecovered_wrapper_keeps_its_boundary() -> anyhow::Resul
     assert_eq!(session.decompile_function(0x180051ad0)?.text, output.text);
     Ok(())
 }
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn native_recovery_finds_a_tail_jump_wrapper() -> anyhow::Result<()> {
     let sample = include_bytes!("../../tests/testfiles/03b236b23b1ec37c663527c1f53af3fe.dll_");
@@ -577,6 +586,7 @@ fn automatic_context_and_request_order() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn real_dll_entry_preserves_runtime_tail_call() -> anyhow::Result<()> {
     let sample = include_bytes!("../../tests/testfiles/03b236b23b1ec37c663527c1f53af3fe.dll_");
@@ -601,6 +611,7 @@ fn real_dll_entry_preserves_runtime_tail_call() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn function_id_names_and_types_a_static_runtime_function() -> anyhow::Result<()> {
     let sample = include_bytes!("../../tests/testfiles/92d8ea10ea30e8b534334a1c9857a455.exe_");
@@ -619,6 +630,7 @@ fn function_id_names_and_types_a_static_runtime_function() -> anyhow::Result<()>
     Ok(())
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn stack_probe_and_cookie_helpers_use_their_modeled_effects() -> anyhow::Result<()> {
     let sample = include_bytes!("../../tests/testfiles/10ebcf8c20403457a08762200015b151.exe_");
@@ -669,6 +681,7 @@ fn stack_probe_and_cookie_helpers_use_their_modeled_effects() -> anyhow::Result<
     Ok(())
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn data_and_string_symbols_are_named_like_ghidra_and_do_not_leak_between_requests(
 ) -> anyhow::Result<()> {
@@ -699,6 +712,7 @@ fn data_and_string_symbols_are_named_like_ghidra_and_do_not_leak_between_request
     Ok(())
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn x86_32_pe_decompiles_with_imports_thunks_and_ghidra_names() -> anyhow::Result<()> {
     // A 32-bit MSVC executable: imports through the IAT, stdcall callees, SEH helpers.
@@ -728,6 +742,7 @@ fn x86_32_pe_decompiles_with_imports_thunks_and_ghidra_names() -> anyhow::Result
     Ok(())
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn x86_32_decorated_runtime_names_get_their_archive_prototypes() -> anyhow::Result<()> {
     // Function ID reports x86-32 C runtime names with their cdecl underscore (`_free`); the
@@ -747,6 +762,7 @@ fn x86_32_decorated_runtime_names_get_their_archive_prototypes() -> anyhow::Resu
     Ok(())
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn x86_32_seh_prolog_helpers_use_their_modeled_effects() -> anyhow::Result<()> {
     // `_WinMainCRTStartup` of a 32-bit MSVC executable calls `__SEH_prolog4`, which Function
@@ -762,6 +778,7 @@ fn x86_32_seh_prolog_helpers_use_their_modeled_effects() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "capa-corpus")]
 /// Compile a unit with clang for a Windows target, when clang is installed. `Ok(None)` means it
 /// is not, and the caller skips the check. Compiling only: the unit is never run.
 fn clang_accepts(unit: &str, target: &str) -> anyhow::Result<Option<(bool, String)>> {
@@ -798,6 +815,7 @@ fn clang_accepts(unit: &str, target: &str) -> anyhow::Result<Option<(bool, Strin
     )))
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn unit_carries_archive_prototypes_marks_guesses_and_compiles() -> anyhow::Result<()> {
     let sample = include_bytes!("../../tests/testfiles/071f2d1c4c2201ee95ffe2aa965000f5f615a11a12d345e33b9fb060e5597740.dll_");
@@ -843,6 +861,7 @@ fn unit_carries_archive_prototypes_marks_guesses_and_compiles() -> anyhow::Resul
     Ok(())
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn unit_sets_dedupe_define_each_function_once_and_reject_bad_requests() -> anyhow::Result<()> {
     let sample = include_bytes!("../../tests/testfiles/03b236b23b1ec37c663527c1f53af3fe.dll_");

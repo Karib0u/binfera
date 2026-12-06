@@ -1,3 +1,4 @@
+#![cfg(feature = "capa-corpus")]
 //! Name-model acceptance: the resolved name list per sample matches a pinned
 //! Python
 //! dump". The oracle (`binfera/tests/fixtures/dotnet/name_model.json`) is

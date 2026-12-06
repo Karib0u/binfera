@@ -1,3 +1,4 @@
+#![cfg(feature = "capa-corpus")]
 //! Port of the pinned Python capa test suite's
 //! `fixtures.py::FEATURE_PRESENCE_TESTS` / `FEATURE_SYMTAB_FUNC_TESTS` /
 //! `FEATURE_COUNT_TESTS` expectation tables (v9.4.0, see PINNED.md;

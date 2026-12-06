@@ -412,7 +412,8 @@ pub fn unmanaged_imports(net: &ClrData<'_>) -> Result<Vec<DnUnmanagedMethod>, Ex
     Ok(out)
 }
 
-#[cfg(test)]
+/// Reads the pinned capa corpus (`capa-corpus` feature).
+#[cfg(all(test, feature = "capa-corpus"))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;

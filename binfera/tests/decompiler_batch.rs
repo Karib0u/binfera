@@ -399,6 +399,7 @@ fn invalid_shards_and_callback_failure_stop_before_decompilation() {
     assert_eq!(count, 1);
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn managed_methods_use_the_same_stream_and_shard_policy() -> Result<(), Box<dyn std::error::Error>>
 {
@@ -505,6 +506,7 @@ fn limited_functions_settle_before_retries_and_retain_their_names() -> anyhow::R
     Ok(())
 }
 
+#[cfg(feature = "capa-corpus")]
 /// `--start-evidence` exposes the tables recovery read, without changing the inventory.
 #[test]
 fn start_evidence_reports_unwind_rows_and_their_chains() -> anyhow::Result<()> {
@@ -556,6 +558,7 @@ fn start_evidence_reports_unwind_rows_and_their_chains() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "capa-corpus")]
 /// The listing keeps no start strictly inside an x64 unwind row that nothing names: compatibility
 /// recovery's `/GS` cookie blocks, catch continuations and FLIRT local labels are blocks of the
 /// enclosing function, which stays listed.
@@ -619,6 +622,7 @@ fn batch_names_call_arguments_and_their_registers() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "capa-corpus")]
 /// APIs the program loads with `GetProcAddress` and a literal name are reported once on the start
 /// record, so a viewer can show their slots like imports.
 #[test]

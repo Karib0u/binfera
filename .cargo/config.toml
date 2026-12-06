@@ -1,3 +1,9 @@
+# `cargo test-corpus`: the tests that read the pinned capa corpus
+# (tests/testfiles, PINNED.md), off in a plain `cargo test`. Run them when the
+# capa pin moves; add `-- --include-ignored` for the slow acceptance and fuzz gates.
+[alias]
+test-corpus = "test --workspace --features binfera/capa-corpus,binfera-cli/capa-corpus"
+
 # WebAssembly build of the CLI for the browser UI (web/): see web/README.md.
 # Emscripten provides the C++ runtime, C++ exceptions (Ghidra's error channel) and zlib.
 [target.wasm32-unknown-emscripten]

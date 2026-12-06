@@ -1,3 +1,4 @@
+#![cfg(feature = "capa-corpus")]
 //! Malformed-input robustness (gate J11) for the native
 //! AArch64 ELF pipeline -- mutating the pinned corpus's raw bytes and
 //! running the whole path task 1-4 landed (native decode, control-flow

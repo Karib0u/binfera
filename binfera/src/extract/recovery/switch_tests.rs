@@ -442,6 +442,7 @@ fn alternate_entries_cannot_bypass_the_guard() {
     );
 }
 
+#[cfg(feature = "capa-corpus")]
 #[test]
 fn pinned_switches_recover_the_missing_arms_and_called_functions() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/testfiles");

@@ -1,3 +1,4 @@
+#![cfg(feature = "capa-corpus")]
 //! Regression guard for the dnfile audit: every mutant returns `Err`.
 //! This covers
 //! the vendored `dnfile` fork's binfera patches (`third_party/dnfile/PATCH.md`):

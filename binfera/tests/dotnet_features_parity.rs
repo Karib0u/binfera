@@ -1,3 +1,4 @@
+#![cfg(feature = "capa-corpus")]
 //! Port of the pinned Python capa test suite's
 //! .NET assertions in `tests/fixtures/features/static.json` (v10.0.0,
 //! see PINNED.md), the native .NET acceptance oracle.

@@ -217,12 +217,13 @@ jobs:
         with:
           persist-credentials: false
         # Submodules are not checked out by default here: reference/capa is
-        # only needed by the Python-driven difftest harness. rules/ is needed
-        # by the rule corpus tests, and the extractor parity tests use pinned
-        # samples from tests/testfiles/.
+        # only needed by the Python-driven difftest harness, and the tests that
+        # read the pinned capa corpus (tests/testfiles/) are behind the
+        # `capa-corpus` feature, run by the `difftest` job. rules/ is needed by
+        # the rule corpus tests.
 
       - name: Init test submodules
-        run: git submodule update --init --depth 1 rules tests/testfiles
+        run: git submodule update --init --depth 1 rules
 
       # `cargo build`/`cargo test --workspace` includes `binfera-python`, which
       # (outside the `python-extension` feature) links pyo3
@@ -254,25 +255,10 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      # `--include-ignored`: the slow acceptance/robustness gates
-      # (cross_product_matrix, aarch64_elf_fuzz, dotnet_dnfile_fuzz -- ~383 s
-      # of the suite's ~402 s) are `#[ignore]`d so a local `cargo test` stays
-      # a ~20 s inner loop. CI is where they must actually run, so it opts
-      # back in on Linux. Dropping this flag silently removes them from coverage.
-      #
-      # Linux only: the gates check parsing robustness and cross-format
-      # agreement, which do not depend on the host OS, and running them three
-      # times added ~4-5 minutes to the macOS and Windows jobs. macOS and
-      # Windows still build them (`--all-targets` clippy, and `cargo test`
-      # compiles ignored tests) and run every other test.
+      # The capa-corpus tests (extractor parity, the slow acceptance and fuzz
+      # gates) are behind the `capa-corpus` feature and run in `difftest`.
       - name: cargo test
-        shell: bash
-        run: |
-          if [[ "$RUNNER_OS" == Linux ]]; then
-            cargo test --workspace -- --include-ignored
-          else
-            cargo test --workspace
-          fi
+        run: cargo test --workspace
 
   # Determinism gate (docs/development.md): `--jobs N` output must be byte-identical to
   # `--jobs 1`. `cargo test` in `build` already runs the library-level half
@@ -348,7 +334,7 @@ jobs:
           persist-credentials: false
 
       - name: Fetch test submodules
-        run: git submodule update --init --depth 1 rules tests/testfiles
+        run: git submodule update --init --depth 1 rules
 
       # See the same step in the `build` job above: `cargo test --workspace`
       # needs a linkable `libpython` for `binfera-python`'s non-extension-module
@@ -481,6 +467,28 @@ jobs:
         uses: dtolnay/rust-toolchain@263313d2989f864a2b8613f97277288638e7d8f8 # 1.99.1
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      # The capa-corpus tests read tests/testfiles/ (PINNED.md): extractor
+      # parity against capa, and the slow acceptance and fuzz gates
+      # (`#[ignore]`d, hence `--include-ignored`). They run here, with the
+      # difftest, rather than on every push; run them when the capa pin moves.
+      # binfera-python links libpython (see `build`).
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install C++ build dependencies
+        run: sudo apt-get update && sudo apt-get install -y g++ zlib1g-dev
+
+      - name: capa corpus tests
+        run: cargo test-corpus -- --include-ignored
+
+      - name: capa corpus tests (native decompiler)
+        run: >
+          cargo test --release
+          -p binfera -p binfera-ghidra -p binfera-cli
+          --features binfera/decompiler,binfera-ghidra/native,binfera-cli/decompiler,binfera/capa-corpus
+          --lib --tests
 
       - name: Build binfera-cli
         run: cargo build -p binfera-cli
