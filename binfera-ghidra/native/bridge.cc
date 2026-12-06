@@ -23,32 +23,47 @@
 #include <vector>
 #include <zlib.h>
 
-// A deadline that hot loops poll. On Windows steady_clock is QueryPerformanceCounter: nanoseconds on
-// bare metal, but a trap into the hypervisor on guests without a usable TSC (8.6 us per call on a KVM
-// Windows 11 guest, where these polls were over half of a 7 s decompile). There GetTickCount64, a
-// read of memory the kernel shares with every process, gates the precise clock: it is read only
-// in the last ticks before the deadline, so a deadline fires exactly when it did before.
-#ifdef _WIN32
+// A deadline that hot loops poll. steady_clock reads the hardware timer, which costs nanoseconds
+// on bare metal but traps into the hypervisor on guests whose timer it cannot read directly:
+// QueryPerformanceCounter took 8.6 us per call on a KVM Windows 11 guest, where these polls were
+// over half of a 7 s decompile, and Linux guests on an hpet or acpi_pm clocksource have the same
+// cost. Where a coarse clock reads only memory the kernel shares with the process (GetTickCount64,
+// CLOCK_MONOTONIC_COARSE), it gates the precise clock: that is read only in the last ticks before
+// the deadline, so a deadline fires exactly when it did before.
+#if defined(_WIN32)
 extern "C" __declspec(dllimport) unsigned long long __stdcall GetTickCount64(void);
+#define BINFERA_COARSE_CLOCK 1
+/// Milliseconds, advancing every 10-16 ms.
+static uint64_t coarse_ms() { return GetTickCount64(); }
+#elif defined(__linux__) && !defined(__EMSCRIPTEN__)
+#include <time.h>
+#define BINFERA_COARSE_CLOCK 1
+/// Milliseconds, advancing every jiffy (1-10 ms).
+static uint64_t coarse_ms() {
+  timespec now;
+  clock_gettime(CLOCK_MONOTONIC_COARSE, &now);
+  return uint64_t(now.tv_sec) * 1000 + uint64_t(now.tv_nsec) / 1000000;
+}
 #endif
 struct Deadline {
   std::chrono::steady_clock::time_point at;
-#ifdef _WIN32
-  /// GetTickCount64 value from which the precise clock is read. Ticks advance every 10-16 ms.
-  unsigned long long precise_from = 0;
+#ifdef BINFERA_COARSE_CLOCK
+  /// coarse_ms() value from which the precise clock is read.
+  uint64_t precise_from = 0;
 #endif
   static Deadline in(std::chrono::milliseconds span) {
     Deadline deadline{std::chrono::steady_clock::now() + span};
-#ifdef _WIN32
+#ifdef BINFERA_COARSE_CLOCK
+    // Two of the slowest ticks: the coarse clock may lag by one at the start and one at the end.
     constexpr long long slack_ms = 32;
-    deadline.precise_from = GetTickCount64() + (span.count() > slack_ms ? span.count() - slack_ms : 0);
+    deadline.precise_from = coarse_ms() + uint64_t(span.count() > slack_ms ? span.count() - slack_ms : 0);
 #endif
     return deadline;
   }
   static const Deadline &earlier(const Deadline &a, const Deadline &b) { return b.at < a.at ? b : a; }
   bool reached() const {
-#ifdef _WIN32
-    if (GetTickCount64() < precise_from) return false;
+#ifdef BINFERA_COARSE_CLOCK
+    if (coarse_ms() < precise_from) return false;
 #endif
     return std::chrono::steady_clock::now() >= at;
   }
