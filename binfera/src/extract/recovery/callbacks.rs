@@ -315,10 +315,8 @@ pub(super) fn discover(
                     // actually reached by the emulator. _cb_noflow removed
                     // the original reference when replacing the location.
                     if let Some(target) = insn.direct_target {
-                        let sources = analysis.code_xrefs.entry(target).or_default();
-                        if !sources.contains(&address) {
-                            sources.push(address);
-                        }
+                        super::engine::push_xref(&mut analysis.code_xrefs, target, address);
+                        super::engine::push_xref(&mut analysis.code_xrefs_from, address, target);
                     }
                     if image.architecture == Architecture::X86
                         && insn

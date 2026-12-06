@@ -539,10 +539,7 @@ impl Discovery {
                 }
                 self.mark_data(source, analysis.image.architecture.pointer_width());
                 super::read_pointer(&analysis.image, source).map(|target| {
-                    let sources = analysis.data_xrefs.entry(target).or_default();
-                    if !sources.contains(&source) {
-                        sources.push(source);
-                    }
+                    analysis.add_data_xref(target, source);
                     (target, SeedKind::PointerTarget)
                 })
             } else {
@@ -569,10 +566,7 @@ impl Discovery {
                         continue;
                     }
                     self.mark_data(source, analysis.image.architecture.pointer_width());
-                    let sources = analysis.data_xrefs.entry(target).or_default();
-                    if !sources.contains(&source) {
-                        sources.push(source);
-                    }
+                    analysis.add_data_xref(target, source);
                     Some((target, SeedKind::PointerTarget))
                 } else {
                     self.candidates

@@ -82,17 +82,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Build a zero-copy `CXFLRT01` index over a bundled `.sig` database so native
-/// startup loads it in microseconds instead of re-parsing IDA `.sig` trees.
+fn write_varuint(out: &mut Vec<u8>, mut value: u64) {
+    loop {
+        let mut byte = (value & 0x7F) as u8;
+        value >>= 7;
+        if value != 0 {
+            byte |= 0x80;
+        }
+        out.push(byte);
+        if value == 0 {
+            break;
+        }
+    }
+}
+
+fn write_varint_i64(out: &mut Vec<u8>, value: i64) {
+    let zigzag = ((value << 1) ^ (value >> 63)) as u64;
+    write_varuint(out, zigzag);
+}
+
+/// Build a zero-copy `CXFLRT02` index over a bundled `.sig` database so native
+/// startup loads it in microseconds and queries search only per-shape bucket slices.
 fn compile_flirt_pack(sig_bytes: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     use lancelot_flirt::{SigElement, Symbol};
-    use std::collections::{BTreeMap, BTreeSet, HashMap};
+    use std::collections::{BTreeMap, HashMap};
 
     let signatures = lancelot_flirt::sig::parse(sig_bytes).map_err(|e| e.to_string())?;
-    let mut shapes = BTreeSet::<(u8, u8)>::new();
-    let mut buckets = BTreeMap::<(u8, u8, u64), (Vec<u32>, bool)>::new();
+    let mut buckets_by_shape = BTreeMap::<(u8, u8), BTreeMap<u64, (Vec<u32>, bool)>>::new();
     let mut string_pool = Vec::<u8>::new();
-    let mut string_map = HashMap::<String, (u32, u16)>::new();
+    let mut string_map = HashMap::<String, u32>::new();
     let mut sig_offsets = Vec::<u32>::with_capacity(signatures.len() + 1);
     let mut sig_blob = Vec::<u8>::new();
 
@@ -113,9 +131,10 @@ fn compile_flirt_pack(sig_bytes: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::E
             .names
             .iter()
             .any(|s| matches!(s, Symbol::Local(n) if n.offset != 0));
-        shapes.insert((prefix_len as u8, pmask));
-        let entry = buckets
-            .entry((prefix_len as u8, pmask, pvalue))
+        let entry = buckets_by_shape
+            .entry((prefix_len as u8, pmask))
+            .or_default()
+            .entry(pvalue)
             .or_insert_with(|| (Vec::new(), false));
         entry.0.push(sig_idx);
         entry.1 |= has_local;
@@ -126,9 +145,10 @@ fn compile_flirt_pack(sig_bytes: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::E
 
         sig_offsets.push(u32::try_from(sig_blob.len())?);
         sig_blob.extend_from_slice(&sig.byte_sig_size.to_le_bytes());
-        sig_blob.extend_from_slice(&u32::try_from(sig.size_of_function)?.to_le_bytes());
         sig_blob.push(sig.size_of_bytes_crc16);
-        sig_blob.extend_from_slice(&sig.crc16.to_le_bytes());
+        if sig.size_of_bytes_crc16 > 0 {
+            sig_blob.extend_from_slice(&sig.crc16.to_le_bytes());
+        }
         sig_blob.push(head_len_u8);
         let mask_bytes = head.len().div_ceil(8);
         let mask_start = sig_blob.len();
@@ -137,79 +157,101 @@ fn compile_flirt_pack(sig_bytes: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::E
             if let SigElement::Byte(b) = el {
                 sig_blob[mask_start + i / 8] |= 1 << (i % 8);
                 sig_blob.push(*b);
-            } else {
-                sig_blob.push(0);
             }
         }
         sig_blob.push(u8::try_from(tail_bytes.len())?);
         for (off, val) in tail_bytes {
-            sig_blob.extend_from_slice(&off.to_le_bytes());
+            write_varuint(&mut sig_blob, u64::from(off));
             sig_blob.push(val);
         }
-        sig_blob.extend_from_slice(&u16::try_from(sig.names.len())?.to_le_bytes());
+        write_varuint(&mut sig_blob, u64::try_from(sig.names.len())?);
         for sym in &sig.names {
             let (kind, name) = match sym {
                 Symbol::Public(n) => (0u8, n),
                 Symbol::Local(n) => (1u8, n),
                 Symbol::Reference(n) => (2u8, n),
             };
-            let (str_off, str_len) = match string_map.get(&name.name) {
-                Some(&v) => v,
+            if name.name.as_bytes().contains(&0) {
+                return Err(format!("FLIRT symbol name contains NUL byte: {:?}", name.name).into());
+            }
+            let str_off = match string_map.get(&name.name) {
+                Some(&off) => off,
                 None => {
                     let off = u32::try_from(string_pool.len())?;
-                    let len = u16::try_from(name.name.len())?;
                     string_pool.extend_from_slice(name.name.as_bytes());
-                    string_map.insert(name.name.clone(), (off, len));
-                    (off, len)
+                    string_pool.push(0);
+                    string_map.insert(name.name.clone(), off);
+                    off
                 }
             };
-            sig_blob.push(kind);
-            sig_blob.extend_from_slice(&i32::try_from(name.offset)?.to_le_bytes());
-            sig_blob.extend_from_slice(&str_off.to_le_bytes());
-            sig_blob.extend_from_slice(&str_len.to_le_bytes());
+            let has_offset = name.offset != 0;
+            sig_blob.push(kind | (u8::from(has_offset) << 2));
+            if has_offset {
+                write_varint_i64(&mut sig_blob, name.offset);
+            }
+            write_varuint(&mut sig_blob, u64::from(str_off));
         }
     }
     sig_offsets.push(u32::try_from(sig_blob.len())?);
 
+    let mut shape_rows = Vec::<u8>::with_capacity(buckets_by_shape.len() * 12);
+    let mut bucket_rows = Vec::<u8>::new();
     let mut entries = Vec::<u32>::new();
-    let mut bucket_rows = Vec::<u8>::with_capacity(buckets.len() * 20);
-    for ((length, mask, value), (mut idxs, has_local)) in buckets {
-        idxs.sort_unstable();
-        idxs.dedup();
-        let start = u32::try_from(entries.len())?;
-        let count = u32::try_from(idxs.len())?;
-        entries.extend_from_slice(&idxs);
-        bucket_rows.push(length);
-        bucket_rows.push(mask);
-        bucket_rows.push(u8::from(has_local));
-        bucket_rows.push(0);
-        bucket_rows.extend_from_slice(&value.to_le_bytes());
-        bucket_rows.extend_from_slice(&start.to_le_bytes());
-        bucket_rows.extend_from_slice(&count.to_le_bytes());
+    let mut total_buckets = 0u32;
+    for ((length, mask), shape_buckets) in buckets_by_shape {
+        let bucket_start = total_buckets;
+        let mut shape_has_local = false;
+        for (value, (mut idxs, has_local)) in shape_buckets {
+            idxs.sort_unstable();
+            idxs.dedup();
+            let count = u32::try_from(idxs.len())?;
+            if count >= (1 << 31) {
+                return Err("FLIRT bucket exceeds 2^31 entries".into());
+            }
+            let start_or_sig = if count == 1 {
+                idxs[0]
+            } else {
+                let start = u32::try_from(entries.len())?;
+                entries.extend_from_slice(&idxs);
+                start
+            };
+            let count_and_local = count | (u32::from(has_local) << 31);
+            bucket_rows.extend_from_slice(&value.to_le_bytes());
+            bucket_rows.extend_from_slice(&start_or_sig.to_le_bytes());
+            bucket_rows.extend_from_slice(&count_and_local.to_le_bytes());
+            total_buckets = total_buckets
+                .checked_add(1)
+                .ok_or("FLIRT bucket count overflow")?;
+            shape_has_local |= has_local;
+        }
+        let bucket_end = total_buckets;
+        shape_rows.push(length);
+        shape_rows.push(mask);
+        shape_rows.push(u8::from(shape_has_local));
+        shape_rows.push(0);
+        shape_rows.extend_from_slice(&bucket_start.to_le_bytes());
+        shape_rows.extend_from_slice(&bucket_end.to_le_bytes());
     }
 
     let header_len = 40usize;
-    let shapes_len = shapes.len() * 2;
-    let buckets_off = header_len + shapes_len;
+    let shapes_count = shape_rows.len() / 12;
+    let buckets_off = header_len + shape_rows.len();
     let entries_off = buckets_off + bucket_rows.len();
     let sig_offsets_off = entries_off + entries.len() * 4;
     let sig_blob_off = sig_offsets_off + sig_offsets.len() * 4;
     let strings_off = sig_blob_off + sig_blob.len();
 
     let mut out = Vec::with_capacity(strings_off + string_pool.len());
-    out.extend_from_slice(b"CXFLRT01");
-    out.extend_from_slice(&u32::try_from(shapes.len())?.to_le_bytes());
-    out.extend_from_slice(&u32::try_from(bucket_rows.len() / 20)?.to_le_bytes());
+    out.extend_from_slice(b"CXFLRT02");
+    out.extend_from_slice(&u32::try_from(shapes_count)?.to_le_bytes());
+    out.extend_from_slice(&total_buckets.to_le_bytes());
     out.extend_from_slice(&u32::try_from(entries.len())?.to_le_bytes());
     out.extend_from_slice(&u32::try_from(signatures.len())?.to_le_bytes());
     out.extend_from_slice(&u32::try_from(buckets_off)?.to_le_bytes());
     out.extend_from_slice(&u32::try_from(entries_off)?.to_le_bytes());
     out.extend_from_slice(&u32::try_from(sig_offsets_off)?.to_le_bytes());
     out.extend_from_slice(&u32::try_from(strings_off)?.to_le_bytes());
-    for (length, mask) in shapes {
-        out.push(length);
-        out.push(mask);
-    }
+    out.extend_from_slice(&shape_rows);
     out.extend_from_slice(&bucket_rows);
     for idx in entries {
         out.extend_from_slice(&idx.to_le_bytes());

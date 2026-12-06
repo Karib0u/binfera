@@ -180,7 +180,7 @@ pub(super) fn discover_flow(
                             let edges = targets
                                 .iter()
                                 .map(|target| {
-                                    push_xref(&mut analysis.code_xrefs, *target, branch.address);
+                                    analysis.add_code_xref(*target, branch.address);
                                     Edge {
                                         target: *target,
                                         kind: EdgeKind::JumpTable,
@@ -440,7 +440,7 @@ pub(super) fn discover_flow(
                 analysis.instructions.insert(control_address, slot);
             }
             if let Some(target) = insn.memory_target {
-                push_xref(&mut analysis.data_xrefs, target, address);
+                analysis.add_data_xref(target, address);
             }
             // makeOpcode records mapped non-dereferenced operands as REF_PTR.
             // These references also delimit adjacent jump tables.
@@ -456,7 +456,7 @@ pub(super) fn discover_flow(
                     if let Some(target) =
                         target.filter(|target| analysis.image.section_containing(*target).is_some())
                     {
-                        push_xref(&mut analysis.data_xrefs, target, address);
+                        analysis.add_data_xref(target, address);
                     }
                 }
             }
@@ -542,7 +542,7 @@ pub(super) fn discover_flow(
                     }
                     if let Some(target) = target {
                         if flow == Flow::Call {
-                            push_xref(&mut analysis.code_xrefs, target, address);
+                            analysis.add_code_xref(target, address);
                         }
                         // Pinned Vivisect 1.3.2 `envi/codeflow.py` records a
                         // procedural target only when it differs from the
@@ -654,7 +654,7 @@ pub(super) fn discover_flow(
                         } else {
                             pending.push_back(FlowTask::Path(target));
                         }
-                        push_xref(&mut analysis.code_xrefs, target, address);
+                        analysis.add_code_xref(target, address);
                     }
                     if direct_flow.compatibility || import_functions.is_some() {
                         pending.push_front(FlowTask::Path(next));
@@ -700,7 +700,7 @@ pub(super) fn discover_flow(
                                 kind: EdgeKind::Branch,
                             }],
                         );
-                        push_xref(&mut analysis.code_xrefs, target, address);
+                        analysis.add_code_xref(target, address);
                         if direct_flow.compatibility || import_functions.is_some() {
                             pending.push_front(FlowTask::Path(target));
                         } else {
@@ -728,7 +728,7 @@ pub(super) fn discover_flow(
                                     kind: EdgeKind::Branch,
                                 }],
                             );
-                            push_xref(&mut analysis.code_xrefs, target, address);
+                            analysis.add_code_xref(target, address);
                             pending.push_back(FlowTask::Path(target));
                             break;
                         }
@@ -797,7 +797,7 @@ pub(super) fn discover_flow(
                             } else {
                                 pending.push_back(FlowTask::Path(target));
                             }
-                            push_xref(&mut analysis.code_xrefs, target, address);
+                            analysis.add_code_xref(target, address);
                         }
                         direct_flow.successors.insert(control_address, Vec::new());
                         break;
@@ -846,7 +846,7 @@ pub(super) fn discover_flow(
                         let edges: Vec<_> = targets
                             .into_iter()
                             .map(|target| {
-                                push_xref(&mut analysis.code_xrefs, target, address);
+                                analysis.add_code_xref(target, address);
                                 Edge {
                                     target,
                                     kind: EdgeKind::JumpTable,
@@ -875,7 +875,7 @@ pub(super) fn discover_flow(
                                     kind: EdgeKind::Branch,
                                 }],
                             );
-                            push_xref(&mut analysis.code_xrefs, target, address);
+                            analysis.add_code_xref(target, address);
                             pending.push_back(FlowTask::Path(target));
                             break;
                         }
