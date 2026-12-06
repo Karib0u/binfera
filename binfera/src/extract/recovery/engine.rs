@@ -1,12 +1,13 @@
 //! x86/x64 function and control-flow recovery.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 mod flow;
 mod functions;
 mod interior;
 mod leaves;
 mod seeds;
 use flow::*;
+pub(crate) use functions::controlling_instruction;
 use functions::*;
 pub use interior::{interior_unwind_starts, InteriorStarts};
 use seeds::*;
@@ -242,6 +243,8 @@ impl Analysis {
     }
 }
 
+type DecodeCache = HashMap<(u64, bool), Result<DecodedInstruction, String>>;
+
 #[derive(Default)]
 struct DirectFlowGraph {
     /// Instructions decoded since the last data pointer wave, so that a wave need not revisit
@@ -251,6 +254,9 @@ struct DirectFlowGraph {
     flirt: Option<super::flirt::Discovery>,
     known_noreturn: BTreeSet<u64>,
     successors: BTreeMap<u64, Vec<Edge>>,
+    /// Decoded instruction cache reused across native no-return fixpoint passes so
+    /// Capstone / disarm64 / iced-x86 do not re-decode the entire image on every pass.
+    decode_cache: DecodeCache,
     /// Preserve the codeblocks.py view when each compatibility function
     /// completes. Later discoveries must not expand an earlier function.
     completed_functions: BTreeMap<u64, Function>,
@@ -571,6 +577,7 @@ fn analyze_seeded_image_with_signatures(
     // until it stops growing. Suppressing a fallthrough only ever *removes*
     // edges, so the set is monotonic and the loop terminates.
     let mut noreturn = noreturn_seed.clone();
+    let mut decode_cache = DecodeCache::new();
     for pass in 0..noreturn::MAX_PASSES {
         if pass > 0 {
             analysis.seeds.clone_from(&base_seeds);
@@ -586,7 +593,16 @@ fn analyze_seeded_image_with_signatures(
             analysis.data_xrefs.clear();
             analysis.noreturn_calls.clear();
         }
-        let next = recover_functions(&mut analysis, &fallback, &noreturn, backend, signatures)?;
+        let is_last_pass = pass.saturating_add(1) == noreturn::MAX_PASSES;
+        let next = recover_functions(
+            &mut analysis,
+            &fallback,
+            &noreturn,
+            backend,
+            signatures,
+            &mut decode_cache,
+            is_last_pass,
+        )?;
         if backend == RecoveryBackend::VivisectCompat
             && matches!(
                 analysis.image.architecture,
@@ -596,7 +612,7 @@ fn analyze_seeded_image_with_signatures(
             noreturn = next;
             break;
         }
-        if next == noreturn || pass.saturating_add(1) == noreturn::MAX_PASSES {
+        if next == noreturn || is_last_pass {
             break;
         }
         noreturn = next;
@@ -661,6 +677,8 @@ fn recover_functions(
     noreturn: &BTreeSet<u64>,
     backend: RecoveryBackend,
     signatures: Option<&super::flirt::Signatures>,
+    decode_cache: &mut DecodeCache,
+    is_last_pass: bool,
 ) -> Result<BTreeSet<u64>, RecoveryError> {
     let evaluate_candidates = backend == RecoveryBackend::VivisectCompat
         && matches!(
@@ -708,6 +726,7 @@ fn recover_functions(
         compatibility: evaluate_candidates,
         flirt: signatures.cloned().map(super::flirt::Discovery::new),
         known_noreturn: noreturn.clone(),
+        decode_cache: std::mem::take(decode_cache),
         ..DirectFlowGraph::default()
     };
     if evaluate_candidates && analysis.image.format == ImageFormat::Elf {
@@ -1003,8 +1022,23 @@ fn recover_functions(
         }
     }
     analysis.functions.clear();
-    if !direct_flow.compatibility && analysis.image.format == ImageFormat::Pe {
+    if !direct_flow.compatibility {
         direct_flow.function_entries = function_starts.clone();
+        if !is_last_pass {
+            let seed = noreturn::seed_addresses(&analysis.image);
+            let next = propagate_noreturn_from_flow(
+                analysis,
+                &direct_flow,
+                &function_starts,
+                &isolated_starts,
+                &seed,
+                backend,
+            );
+            if next != *noreturn {
+                *decode_cache = std::mem::take(&mut direct_flow.decode_cache);
+                return Ok(next);
+            }
+        }
     }
     for start in function_starts {
         if direct_flow.delayed_functions.contains(&start) {
@@ -1050,6 +1084,7 @@ fn recover_functions(
             backend,
         )
     };
+    *decode_cache = std::mem::take(&mut direct_flow.decode_cache);
     for (address, captured) in direct_flow.completed_functions {
         if let Some(function) = analysis.functions.get_mut(&address) {
             *function = captured;

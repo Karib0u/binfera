@@ -1327,7 +1327,7 @@ fn run_emulation(cli: &Cli, bytes: &[u8], address: u64) -> Result<(), CliError> 
         req.timeout_ms = timeout;
     }
     let mut emulator =
-        Emulator::open(bytes, &decompiler_options(cli)?).map_err(|e| error(e.to_string()))?;
+        Emulator::open(bytes, &decompiler_options(cli, bytes)?).map_err(|e| error(e.to_string()))?;
     let result = if cli.emulate_call_sites {
         serde_json::to_value(
             emulator
@@ -1371,7 +1371,7 @@ fn run_decompile_all(_: &[u8], _: &Cli) -> Result<(), CliError> {
 #[cfg(feature = "decompiler")]
 fn run_decompile_all(bytes: &[u8], cli: &Cli) -> Result<(), CliError> {
     use binfera::decompiler::decompile_all_with_signature_jobs;
-    let options = decompiler_options(cli)?;
+    let options = decompiler_options(cli, bytes)?;
     let signature_jobs = if cfg!(target_arch = "wasm32") || !cli.decompile_retry.is_empty() {
         Jobs::SERIAL
     } else {
@@ -1440,11 +1440,142 @@ fn run_decompilation(_: &Cli, _: &[u8], _: &[u64]) -> Result<(), CliError> {
 }
 
 #[cfg(feature = "decompiler")]
-fn load_api_hash_pack(cli: &Cli) -> Result<Option<binfera::api_hash::Database>, CliError> {
+fn may_use_api_hash_pack(bytes: &[u8], cli: &Cli) -> bool {
+    // Explicit `--api-hash-pack` always loads and validates so flag errors surface immediately.
+    if cli.api_hash_pack.is_some() {
+        return true;
+    }
+    match cli.format {
+        Format::Sc32 | Format::Sc64 => return true,
+        Format::Macho | Format::Dotnet | Format::Freeze => return false,
+        Format::Pe | Format::Elf | Format::Auto => {}
+    }
+    if binfera::extract::looks_like_macho(bytes) {
+        return false;
+    }
+    if bytes.starts_with(b"\x7fELF") {
+        let Some(class_endian) = bytes.get(5).copied() else {
+            return false;
+        };
+        let Some(machine_bytes) = bytes.get(18..20).and_then(|s| <[u8; 2]>::try_from(s).ok()) else {
+            return false;
+        };
+        let machine = if class_endian == 2 {
+            u16::from_be_bytes(machine_bytes)
+        } else {
+            u16::from_le_bytes(machine_bytes)
+        };
+        // EM_386 (3) and EM_X86_64 (62); api_hashes::find skips all non-x86 architectures.
+        return matches!(machine, 3 | 62);
+    }
+    if binfera::extract::looks_like_pe(bytes) {
+        return !binfera::extract::dotnet::looks_like_dotnet_pe(bytes);
+    }
+    false
+}
+
+#[cfg(all(feature = "decompiler", not(target_arch = "wasm32")))]
+#[derive(Eq, PartialEq)]
+struct ApiHashPackStamp {
+    path: String,
+    len: u64,
+    modified_secs: u64,
+    modified_nanos: u32,
+}
+
+#[cfg(all(feature = "decompiler", not(target_arch = "wasm32")))]
+fn api_hash_pack_stamp(path: &std::path::Path) -> Option<ApiHashPackStamp> {
+    let canonical = std::fs::canonicalize(path).ok()?;
+    let meta = std::fs::metadata(&canonical).ok()?;
+    let modified = meta
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    Some(ApiHashPackStamp {
+        path: canonical.to_string_lossy().into_owned(),
+        len: meta.len(),
+        modified_secs: modified.as_secs(),
+        modified_nanos: modified.subsec_nanos(),
+    })
+}
+
+#[cfg(all(feature = "decompiler", not(target_arch = "wasm32")))]
+fn api_hash_stamp_key(canonical: &str) -> String {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in canonical.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("api-hash-{hash:016x}")
+}
+
+#[cfg(all(feature = "decompiler", not(target_arch = "wasm32")))]
+fn is_validated_api_hash_stamp(stamp: &ApiHashPackStamp) -> bool {
+    let key = api_hash_stamp_key(&stamp.path);
+    let cache = binfera_project::data_dir()
+        .join("cache")
+        .join(format!("{key}.stamp.json"));
+    let Ok(raw) = std::fs::read(&cache) else {
+        return false;
+    };
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&raw) else {
+        return false;
+    };
+    val.get("path").and_then(serde_json::Value::as_str) == Some(stamp.path.as_str())
+        && val.get("len").and_then(serde_json::Value::as_u64) == Some(stamp.len)
+        && val.get("modified_secs").and_then(serde_json::Value::as_u64)
+            == Some(stamp.modified_secs)
+        && val.get("modified_nanos").and_then(serde_json::Value::as_u64)
+            == Some(u64::from(stamp.modified_nanos))
+}
+
+#[cfg(all(feature = "decompiler", not(target_arch = "wasm32")))]
+fn load_cached_api_hash_filter(stamp: &ApiHashPackStamp, db: &binfera::api_hash::Database) {
+    let key = api_hash_stamp_key(&stamp.path);
+    let path = binfera_project::data_dir()
+        .join("cache")
+        .join(format!("{key}.filter.bin"));
+    if let Ok(bytes) = std::fs::read(&path) {
+        db.load_core_filter_bytes(&bytes);
+    }
+}
+
+#[cfg(all(feature = "decompiler", not(target_arch = "wasm32")))]
+fn save_validated_api_hash_stamp(stamp: &ApiHashPackStamp, db: &binfera::api_hash::Database) {
+    let dir = binfera_project::data_dir().join("cache");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let key = api_hash_stamp_key(&stamp.path);
+    if stamp.len > 4 * 1024 * 1024 {
+        if let Ok(filter_bytes) = db.build_core_filter_bytes() {
+            let _ = std::fs::write(dir.join(format!("{key}.filter.bin")), filter_bytes);
+        }
+    }
+    let val = serde_json::json!({
+        "path": stamp.path,
+        "len": stamp.len,
+        "modified_secs": stamp.modified_secs,
+        "modified_nanos": stamp.modified_nanos,
+    });
+    if let Ok(encoded) = serde_json::to_vec(&val) {
+        let _ = std::fs::write(dir.join(format!("{key}.stamp.json")), encoded);
+    }
+}
+
+#[cfg(feature = "decompiler")]
+fn load_api_hash_pack(
+    cli: &Cli,
+    bytes: &[u8],
+) -> Result<Option<binfera::api_hash::Database>, CliError> {
     use binfera::api_hash::Database;
 
     // Persistent workers receive the analyzed findings in their recovery snapshot.
     if cli.decompile_cache.is_some() && cli.decompile_all {
+        return Ok(None);
+    }
+    if !may_use_api_hash_pack(bytes, cli) {
         return Ok(None);
     }
 
@@ -1466,16 +1597,31 @@ fn load_api_hash_pack(cli: &Cli) -> Result<Option<binfera::api_hash::Database>, 
             format!("API-hash pack {}: {message}", path.display()),
         )
     };
-    let bytes = std::fs::read(&path).map_err(|e| error(e.to_string()))?;
-    Database::from_bytes(bytes)
+    let pack_bytes = std::fs::read(&path).map_err(|e| error(e.to_string()))?;
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(stamp) = api_hash_pack_stamp(&path) {
+        if is_validated_api_hash_stamp(&stamp) {
+            let db =
+                Database::from_validated_bytes(pack_bytes).map_err(|e| error(e.to_string()))?;
+            load_cached_api_hash_filter(&stamp, &db);
+            return Ok(Some(db));
+        }
+        let db = Database::from_bytes(pack_bytes).map_err(|e| error(e.to_string()))?;
+        save_validated_api_hash_stamp(&stamp, &db);
+        return Ok(Some(db));
+    }
+    Database::from_bytes(pack_bytes)
         .map(Some)
         .map_err(|e| error(e.to_string()))
 }
 
 #[cfg(feature = "decompiler")]
-fn decompiler_options(cli: &Cli) -> Result<binfera::decompiler::BatchOptions, CliError> {
+fn decompiler_options(
+    cli: &Cli,
+    bytes: &[u8],
+) -> Result<binfera::decompiler::BatchOptions, CliError> {
     Ok(binfera::decompiler::BatchOptions {
-        api_hash_pack: load_api_hash_pack(cli)?,
+        api_hash_pack: load_api_hash_pack(cli, bytes)?,
         format: cli.format.into(),
         arch: Some(cli.arch.clone()),
         os: Some(cli.os.clone()),
@@ -1522,7 +1668,7 @@ fn run_decompilation(cli: &Cli, bytes: &[u8], addresses: &[u64]) -> Result<(), C
         ));
     }
     let error = decompile_error;
-    let (mut session, _) = decompiler_options(cli)?.open(bytes).map_err(error)?;
+    let (mut session, _) = decompiler_options(cli, bytes)?.open(bytes).map_err(error)?;
     if cli.resource_retry {
         session.set_resource_retry_limits();
     }

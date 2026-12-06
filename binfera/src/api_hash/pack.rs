@@ -165,6 +165,38 @@ impl<'a> Pack<'a> {
         id < self.apis && self.data[self.api_at + id as usize * API + 8] == 0
     }
 
+    #[cfg(feature = "decompiler")]
+    pub(crate) fn core_filter_word_count(self) -> usize {
+        if self.api_count() > 100_000 {
+            1 << 19
+        } else {
+            1 << 16
+        }
+    }
+
+    #[cfg(feature = "decompiler")]
+    pub(crate) fn core_filter_position(len: usize, value: u64, width: Width) -> (usize, u64) {
+        let x = value ^ ((width.bytes() as u64) << 56);
+        let x = (x ^ (x >> 33)).wrapping_mul(0xff51afd7ed558ccd);
+        let bit = (x ^ (x >> 33)) as usize;
+        ((bit >> 6) & (len - 1), 1 << (bit & 63))
+    }
+
+    #[cfg(feature = "decompiler")]
+    pub(crate) fn build_core_filter(self) -> Vec<u64> {
+        let mut bits = vec![0u64; self.core_filter_word_count()];
+        for variant in self
+            .variants()
+            .filter(|v| v.flags & format::EXPLICIT_ONLY == 0)
+        {
+            for rec in variant.records().filter(|r| self.is_core(r.first_api)) {
+                let (word, bit) = Self::core_filter_position(bits.len(), rec.value, variant.width);
+                bits[word] |= bit;
+            }
+        }
+        bits
+    }
+
     pub fn api_count(self) -> u32 {
         self.apis
     }
@@ -316,6 +348,11 @@ impl<'a> Variant<'a> {
         self.bytes
             .chunks_exact(self.width.bytes() + 3)
             .map(move |row| self.read_record(row))
+    }
+
+    pub(crate) fn has_core_record(self, pack: Pack<'_>, value: u64) -> bool {
+        self.equal_records(value)
+            .any(|record| pack.is_core(record.first_api))
     }
 
     fn equal_records(self, value: u64) -> impl Iterator<Item = Record> + 'a {

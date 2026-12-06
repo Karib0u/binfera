@@ -17,6 +17,7 @@ pub(crate) fn elf_unwind_ranges(
 }
 mod emucode;
 pub mod flirt;
+mod flirt_pack;
 pub mod golang;
 pub(crate) mod idioms;
 pub mod libc_start_main;

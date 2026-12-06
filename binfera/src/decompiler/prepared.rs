@@ -103,7 +103,12 @@ impl PreparedSessionFacts {
         let pack = database
             .pack()
             .map_err(|error| DecompileError::Input(error.to_string()))?;
-        let hits = api_hashes::find(analysis, pack, self.convention);
+        let hits = api_hashes::find(
+            analysis,
+            pack,
+            self.convention,
+            Some(database.core_filter_cache()),
+        );
         for (slot, name) in hits.slots {
             if !self.build.code_pointer_slots.contains_key(&slot) {
                 self.build.resolved_imports.entry(slot).or_insert(name);

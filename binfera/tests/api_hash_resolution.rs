@@ -133,3 +133,21 @@ fn worker_snapshot_carries_the_gated_result_without_the_pack() -> anyhow::Result
     assert!(typed);
     Ok(())
 }
+
+#[test]
+fn validated_bytes_constructor_matches_and_rejects_corrupt_header() -> anyhow::Result<()> {
+    let raw = include_bytes!("../data/api-hash.pack").to_vec();
+    let db = Database::from_validated_bytes(raw)?;
+    let filter_bytes = db.build_core_filter_bytes()?;
+    let db_cached = Database::from_validated_bytes(include_bytes!("../data/api-hash.pack").to_vec())?;
+    db_cached.load_core_filter_bytes(&filter_bytes);
+    let opts = BatchOptions {
+        api_hash_pack: Some(db_cached),
+        ..Default::default()
+    };
+    let (mut session, _) = opts.open(IMAGE)?;
+    let f = session.decompile_function(ENTRY)?;
+    assert_eq!(f.resolved_api_hashes.len(), 6);
+    assert!(Database::from_validated_bytes(b"not-a-pack".to_vec()).is_err());
+    Ok(())
+}

@@ -83,16 +83,13 @@ pub(super) fn prepare_function_code(
     None
 }
 
-pub(super) fn build_function_view(
+fn collect_reachable(
     analysis: &Analysis,
     direct_flow: &DirectFlowGraph,
     start: u64,
     isolate_start: bool,
-) -> Result<Function, RecoveryError> {
-    if direct_flow.compatibility {
-        return build_compatibility_view(analysis, direct_flow, start);
-    }
-    let mut reachable = BTreeSet::new();
+) -> Result<HashSet<u64>, RecoveryError> {
+    let mut reachable = HashSet::new();
     let mut pending = VecDeque::from([start]);
     while let Some(address) = pending.pop_front() {
         if !analysis.instructions.contains_key(&address) || !reachable.insert(address) {
@@ -118,15 +115,18 @@ pub(super) fn build_function_view(
                 {
                     continue;
                 }
-                // A PE unwind or ELF exception-frame entry is a linker-provided function
-                // start. Falling into it must not merge two function scopes.
-                // Explicit branches may still share tails or chained code.
+                // A PE unwind, ELF exception-frame/symbol, or Mach-O function-start
+                // entry is a linker-provided function start. Falling into it must not
+                // merge two function scopes. Explicit branches may still share tails
+                // or chained code.
                 if edge.kind == EdgeKind::Fallthrough
                     && edge.target != start
                     && analysis.seeds.get(&edge.target).is_some_and(|kinds| {
                         kinds.contains(&SeedKind::Unwind)
                             || kinds.contains(&SeedKind::EhFrame)
                             || kinds.contains(&SeedKind::ArmExidx)
+                            || kinds.contains(&SeedKind::Symbol)
+                            || kinds.contains(&SeedKind::MachoFunctionStarts)
                     })
                 {
                     continue;
@@ -135,6 +135,199 @@ pub(super) fn build_function_view(
             }
         }
     }
+    Ok(reachable)
+}
+
+/// Compute the next no-return set directly from `DirectFlowGraph` without materializing
+/// `Vec<BasicBlock>` or cloning instructions. Matches `noreturn::propagate` exactly so
+/// intermediate fixpoint passes can skip `build_function_view`.
+pub(super) fn propagate_noreturn_from_flow(
+    analysis: &Analysis,
+    direct_flow: &DirectFlowGraph,
+    function_starts: &BTreeSet<u64>,
+    isolated_starts: &BTreeSet<u64>,
+    seed: &BTreeSet<u64>,
+    backend: RecoveryBackend,
+) -> BTreeSet<u64> {
+    let mut result = seed.clone();
+    for &start in function_starts {
+        if direct_flow.delayed_functions.contains(&start) {
+            continue;
+        }
+        let Ok(reachable) = collect_reachable(
+            analysis,
+            direct_flow,
+            start,
+            isolated_starts.contains(&start),
+        ) else {
+            continue;
+        };
+        if let Some(slot) = import_thunk_location_from_flow(analysis, direct_flow, start, &reachable)
+        {
+            if seed.contains(&slot) {
+                result.insert(start);
+            }
+            continue;
+        }
+        if analysis
+            .instructions
+            .range(start.saturating_sub(14)..start)
+            .any(|(_, insn)| insn.next_address > start)
+        {
+            continue;
+        }
+        let mut allows_return = false;
+        for &addr in &reachable {
+            let Some(insn) = analysis.instructions.get(&addr) else {
+                continue;
+            };
+            let has_internal_succ = direct_flow
+                .successors
+                .get(&addr)
+                .into_iter()
+                .flatten()
+                .any(|edge| reachable.contains(&edge.target))
+                || (!native_terminator(analysis, insn) && reachable.contains(&insn.next_address));
+            if has_internal_succ {
+                continue;
+            }
+            let control = controlling_instruction(analysis, insn);
+            if analysis.noreturn_calls.contains(&control.address) {
+                continue;
+            }
+            if matches!(control.flow, Flow::Next | Flow::Call | Flow::IndirectCall)
+                && insn.next_address != start
+                && analysis
+                    .seeds
+                    .get(&insn.next_address)
+                    .is_some_and(|kinds| kinds.contains(&SeedKind::Unwind))
+            {
+                if backend == RecoveryBackend::Native
+                    && ends_in_call_then_padding_in_flow(analysis, &reachable, start, insn)
+                {
+                    continue;
+                }
+                allows_return = true;
+                break;
+            }
+            if matches!(
+                control.flow,
+                Flow::Return
+                    | Flow::UnconditionalBranch
+                    | Flow::ConditionalBranch
+                    | Flow::IndirectBranch
+            ) {
+                allows_return = true;
+                break;
+            }
+        }
+        if !allows_return {
+            result.insert(start);
+        }
+    }
+    result
+}
+
+fn import_thunk_location_from_flow(
+    analysis: &Analysis,
+    direct_flow: &DirectFlowGraph,
+    start: u64,
+    reachable: &HashSet<u64>,
+) -> Option<u64> {
+    let entry = analysis.instructions.get(&start)?;
+    let plt_jump = (analysis.image.format == ImageFormat::Elf
+        && analysis
+            .image
+            .elf_plt_ranges
+            .iter()
+            .any(|&(lo, hi)| lo <= start && start < hi))
+    .then(|| {
+        // Single-block PLT stub: walk straight forward from `start` until its terminator.
+        let mut cur = start;
+        let mut visited = 0usize;
+        loop {
+            let insn = analysis.instructions.get(&cur)?;
+            visited += 1;
+            if native_terminator(analysis, insn) || !reachable.contains(&insn.next_address) {
+                let has_succ = direct_flow
+                    .successors
+                    .get(&cur)
+                    .into_iter()
+                    .flatten()
+                    .any(|edge| reachable.contains(&edge.target));
+                return (!has_succ
+                    && visited == reachable.len()
+                    && insn.flow == Flow::IndirectBranch)
+                    .then_some(insn);
+            }
+            if analysis.code_xrefs.contains_key(&insn.next_address) {
+                return None;
+            }
+            cur = insn.next_address;
+        }
+    })
+    .flatten();
+    let insn = plt_jump.unwrap_or(entry);
+    let target = if matches!(insn.flow, Flow::IndirectCall | Flow::IndirectBranch) {
+        memory_target(insn)?
+    } else {
+        let second = analysis.instructions.get(&insn.next_address)?;
+        decoder::aarch64_plt_got_target(insn, second)?
+    };
+    analysis
+        .image
+        .import_locations
+        .contains_key(&target)
+        .then_some(target)
+}
+
+fn ends_in_call_then_padding_in_flow(
+    analysis: &Analysis,
+    reachable: &HashSet<u64>,
+    start: u64,
+    last: &DecodedInstruction,
+) -> bool {
+    if !matches!(
+        analysis.image.architecture,
+        Architecture::X86 | Architecture::X64
+    ) {
+        return false;
+    }
+    let mut cur = last;
+    loop {
+        if !noreturn::is_x86_padding(cur) {
+            return matches!(cur.flow, Flow::Call | Flow::IndirectCall);
+        }
+        if cur.address == start || analysis.code_xrefs.contains_key(&cur.address) {
+            return false;
+        }
+        let prev = analysis
+            .instructions
+            .range(cur.address.saturating_sub(15)..cur.address)
+            .filter(|(addr, insn)| {
+                reachable.contains(addr)
+                    && insn.next_address == cur.address
+                    && !native_terminator(analysis, insn)
+            })
+            .next_back()
+            .map(|(_, insn)| insn);
+        let Some(prev) = prev else {
+            return false;
+        };
+        cur = prev;
+    }
+}
+
+pub(super) fn build_function_view(
+    analysis: &Analysis,
+    direct_flow: &DirectFlowGraph,
+    start: u64,
+    isolate_start: bool,
+) -> Result<Function, RecoveryError> {
+    if direct_flow.compatibility {
+        return build_compatibility_view(analysis, direct_flow, start);
+    }
+    let reachable = collect_reachable(analysis, direct_flow, start, isolate_start)?;
 
     let mut block_starts = BTreeSet::from([start]);
     // Intersect from the smaller side so small functions do not scan every
@@ -421,7 +614,7 @@ pub(super) fn build_compatibility_view(
     })
 }
 
-fn controlling_instruction<'a>(
+pub(crate) fn controlling_instruction<'a>(
     analysis: &'a Analysis,
     insn: &'a DecodedInstruction,
 ) -> &'a DecodedInstruction {

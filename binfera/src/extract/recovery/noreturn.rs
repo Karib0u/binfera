@@ -223,14 +223,17 @@ fn function_never_returns(
         let Some(last) = block.insns.last() else {
             continue;
         };
+        // On MIPS, a returning or branching block ends in its delay slot (`Flow::Next`);
+        // the controlling instruction immediately before it carries the actual flow.
+        let control = super::engine::controlling_instruction(analysis, last);
         // `if vw.isNoReturnVa(lva): continue` -- a leaf ending in a call whose
         // fallthrough was suppressed is exactly the non-returning case.
-        if analysis.noreturn_calls.contains(&last.address) {
+        if analysis.noreturn_calls.contains(&control.address) {
             continue;
         }
         // Extent containment can cut a fallthrough at the next independent
         // unwind entry. That boundary supplies no proof about returning.
-        if matches!(last.flow, Flow::Next | Flow::Call | Flow::IndirectCall)
+        if matches!(control.flow, Flow::Next | Flow::Call | Flow::IndirectCall)
             && last.next_address != function.addr
             && analysis
                 .seeds
@@ -252,7 +255,7 @@ fn function_never_returns(
             }
             return false;
         }
-        match last.flow {
+        match control.flow {
             // `linfo & envi.IF_RET`
             Flow::Return => return false,
             // `linfo & envi.IF_BRANCH` -- "be wary of dynamic branches we
@@ -275,7 +278,7 @@ fn function_never_returns(
 /// forms (`0f 1f /0`), with any run of `66` and `2e` prefixes, as GCC, clang
 /// and MSVC emit between functions. `int3` padding needs no rule: it is
 /// already a terminal leaf.
-fn is_x86_padding(insn: &DecodedInstruction) -> bool {
+pub(crate) fn is_x86_padding(insn: &DecodedInstruction) -> bool {
     let bytes = insn.bytes.as_slice();
     let opcode = bytes
         .iter()
@@ -384,5 +387,55 @@ mod tests {
             ImageFormat::Sc,
             "kernel32.exitprocess"
         ));
+    }
+
+    #[test]
+    fn mips_return_with_delay_slot_is_not_noreturn() -> Result<(), Box<dyn std::error::Error>> {
+        use super::super::engine::analyze_shellcode_native;
+        // Little-endian MIPS32 at base 0x0:
+        // 0x00: jal 0x18         (0x0c00_0006)
+        // 0x04: nop              (0x0000_0000)
+        // 0x08: addiu $v0, $0, 1 (0x2402_0001)
+        // 0x0c: jr $ra           (0x03e0_0008)
+        // 0x10: nop              (0x0000_0000)
+        // 0x14: nop              (0x0000_0000)
+        // 0x18: addiu $v0, $0,42 (0x2402_002a)
+        // 0x1c: jr $ra           (0x03e0_0008)
+        // 0x20: nop              (0x0000_0000)
+        let words: [u32; 9] = [
+            0x0c00_0006,
+            0x0000_0000,
+            0x2402_0001,
+            0x03e0_0008,
+            0x0000_0000,
+            0x0000_0000,
+            0x2402_002a,
+            0x03e0_0008,
+            0x0000_0000,
+        ];
+        let mut bytes = Vec::with_capacity(words.len() * 4);
+        for word in words {
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+        let analysis = analyze_shellcode_native(&bytes, Architecture::Mips)?;
+        assert!(
+            !analysis.noreturn.contains(&0x18),
+            "MIPS callee ending in `jr $ra; nop` must not be marked noreturn"
+        );
+        assert!(
+            !analysis.noreturn.contains(&0x0),
+            "MIPS caller ending in `jr $ra; nop` must not be marked noreturn"
+        );
+        let caller = analysis.functions.get(&0x0).ok_or("missing caller")?;
+        let caller_addrs: BTreeSet<u64> = caller
+            .blocks
+            .iter()
+            .flat_map(|b| b.insns.iter().map(|i| i.address))
+            .collect();
+        assert!(
+            caller_addrs.contains(&0x08) && caller_addrs.contains(&0x0c),
+            "caller must keep post-call instructions after returning MIPS `jal`: {caller_addrs:?}"
+        );
+        Ok(())
     }
 }

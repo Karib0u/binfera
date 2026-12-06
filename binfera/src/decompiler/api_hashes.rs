@@ -6,7 +6,8 @@ use crate::extract::image::{ImageFormat, LoadedImage};
 use crate::extract::recovery::{Analysis, Function};
 use iced_x86::{Mnemonic, OpKind, Register};
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(serde::Deserialize))]
@@ -92,42 +93,142 @@ struct Choice {
 
 /// A membership filter for the core records. It avoids per-variant searches in ordinary code
 /// and data. A set bit never counts as evidence: every scope still goes through Pack::resolve.
-struct CoreFilter {
-    bits: Vec<u64>,
+///
+/// Small packs build the bitset upfront (~1 ms). Large packs (e.g. a 200 MB desktop pack with
+/// tens of millions of records) start with an exact memoized binary-search cache and only build
+/// the bitset if a scan queries more than `BITSET_PROMOTION_THRESHOLD` unique constants, sharing
+/// the built bitset through the owning `Database`.
+enum CoreFilter<'a> {
+    Exact {
+        pack: Pack<'a>,
+        variants32: Vec<pack::Variant<'a>>,
+        variants64: Vec<pack::Variant<'a>>,
+        cache: HashMap<(Width, u64), bool>,
+        shared: Option<&'a OnceLock<Arc<[u64]>>>,
+    },
+    Bitset {
+        bits: Arc<[u64]>,
+        has_32: bool,
+        has_64: bool,
+    },
 }
 
-impl CoreFilter {
-    fn new(pack: Pack<'_>) -> Self {
-        let count = if pack.api_count() > 100_000 {
-            1 << 19
-        } else {
-            1 << 16
-        };
-        let mut filter = Self {
-            bits: vec![0; count],
-        };
+impl<'a> CoreFilter<'a> {
+    const EAGER_RECORD_LIMIT: usize = 250_000;
+    const BITSET_PROMOTION_THRESHOLD: usize = 512;
+
+    fn new(pack: Pack<'a>, shared: Option<&'a OnceLock<Arc<[u64]>>>) -> Self {
+        let mut variants32 = Vec::new();
+        let mut variants64 = Vec::new();
+        let mut total_records = 0usize;
         for variant in pack
             .variants()
             .filter(|v| v.flags & pack::format::EXPLICIT_ONLY == 0)
         {
-            for rec in variant.records().filter(|r| pack.is_core(r.first_api)) {
-                let (word, bit) = filter.position(rec.value, variant.width);
-                filter.bits[word] |= bit;
+            total_records = total_records.saturating_add(variant.len());
+            match variant.width {
+                Width::Bits32 => variants32.push(variant),
+                Width::Bits64 => variants64.push(variant),
             }
         }
-        filter
+        let has_32 = !variants32.is_empty();
+        let has_64 = !variants64.is_empty();
+        if let Some(bits) = shared.and_then(|cache| cache.get()) {
+            return Self::Bitset {
+                bits: Arc::clone(bits),
+                has_32,
+                has_64,
+            };
+        }
+        if total_records <= Self::EAGER_RECORD_LIMIT {
+            let bits = Self::get_or_build_bitset(pack, shared);
+            return Self::Bitset {
+                bits,
+                has_32,
+                has_64,
+            };
+        }
+        Self::Exact {
+            pack,
+            variants32,
+            variants64,
+            cache: HashMap::new(),
+            shared,
+        }
     }
 
-    fn position(&self, value: u64, width: Width) -> (usize, u64) {
-        let x = value ^ ((width.bytes() as u64) << 56);
-        let x = (x ^ (x >> 33)).wrapping_mul(0xff51afd7ed558ccd);
-        let bit = (x ^ (x >> 33)) as usize;
-        ((bit >> 6) & (self.bits.len() - 1), 1 << (bit & 63))
+    fn get_or_build_bitset(pack: Pack<'_>, shared: Option<&OnceLock<Arc<[u64]>>>) -> Arc<[u64]> {
+        if let Some(cache) = shared {
+            return Arc::clone(cache.get_or_init(|| Self::build_bitset(pack)));
+        }
+        Self::build_bitset(pack)
     }
 
-    fn may_match(&self, constant: Constant) -> bool {
-        let (word, bit) = self.position(constant.value, constant.width);
-        self.bits[word] & bit != 0
+    fn build_bitset(pack: Pack<'_>) -> Arc<[u64]> {
+        pack.build_core_filter().into()
+    }
+
+    fn position(len: usize, value: u64, width: Width) -> (usize, u64) {
+        Pack::core_filter_position(len, value, width)
+    }
+
+    fn has_width(&self, width: Width) -> bool {
+        match self {
+            Self::Exact {
+                variants32,
+                variants64,
+                ..
+            } => match width {
+                Width::Bits32 => !variants32.is_empty(),
+                Width::Bits64 => !variants64.is_empty(),
+            },
+            Self::Bitset { has_32, has_64, .. } => match width {
+                Width::Bits32 => *has_32,
+                Width::Bits64 => *has_64,
+            },
+        }
+    }
+
+    fn may_match(&mut self, constant: Constant) -> bool {
+        match self {
+            Self::Bitset { bits, .. } => {
+                let (word, bit) = Self::position(bits.len(), constant.value, constant.width);
+                bits[word] & bit != 0
+            }
+            Self::Exact {
+                pack,
+                variants32,
+                variants64,
+                cache,
+                shared,
+            } => {
+                if let Some(&hit) = cache.get(&(constant.width, constant.value)) {
+                    return hit;
+                }
+                if cache.len() >= Self::BITSET_PROMOTION_THRESHOLD {
+                    let bits = Self::get_or_build_bitset(*pack, *shared);
+                    let has_32 = !variants32.is_empty();
+                    let has_64 = !variants64.is_empty();
+                    let (word, bit) = Self::position(bits.len(), constant.value, constant.width);
+                    let hit = bits[word] & bit != 0;
+                    *self = Self::Bitset {
+                        bits,
+                        has_32,
+                        has_64,
+                    };
+                    return hit;
+                }
+                let variants = match constant.width {
+                    Width::Bits32 => variants32.as_slice(),
+                    Width::Bits64 => variants64.as_slice(),
+                };
+                let hit = variants
+                    .iter()
+                    .any(|variant| variant.has_core_record(*pack, constant.value));
+                cache.insert((constant.width, constant.value), hit);
+                hit
+            }
+        }
     }
 }
 
@@ -135,7 +236,7 @@ struct Scan<'a> {
     image: &'a LoadedImage,
     pack: Pack<'a>,
     platform: u8,
-    filter: CoreFilter,
+    filter: CoreFilter<'a>,
     sites: BTreeMap<u64, Choice>,
 }
 
@@ -151,16 +252,22 @@ impl Scan<'_> {
             Context::ExportParser | Context::IndirectCall => 2,
             _ => 3,
         };
-        if operands.len() < minimum
-            || (profile.is_none()
-                && operands
-                    .iter()
-                    .filter(|o| self.filter.may_match(o.constant))
-                    .take(minimum)
-                    .count()
-                    < minimum)
-        {
+        if operands.len() < minimum {
             return;
+        }
+        if profile.is_none() {
+            let mut matched = 0usize;
+            for operand in operands {
+                if self.filter.may_match(operand.constant) {
+                    matched += 1;
+                    if matched >= minimum {
+                        break;
+                    }
+                }
+            }
+            if matched < minimum {
+                return;
+            }
         }
         let constants: Vec<_> = operands.iter().map(|operand| operand.constant).collect();
         let result = if let Some(profile) = profile {
@@ -569,7 +676,12 @@ fn words(bytes: &[u8], address: u64, width: Width) -> impl Iterator<Item = Const
         })
 }
 
-pub(super) fn find(analysis: &Analysis, pack: Pack<'_>, convention: CallingConvention) -> Findings {
+pub(super) fn find(
+    analysis: &Analysis,
+    pack: Pack<'_>,
+    convention: CallingConvention,
+    shared_filter: Option<&OnceLock<Arc<[u64]>>>,
+) -> Findings {
     let image = &analysis.image;
     if !image.architecture.is_x86() || image.format == ImageFormat::Macho {
         return Findings::default();
@@ -583,7 +695,7 @@ pub(super) fn find(analysis: &Analysis, pack: Pack<'_>, convention: CallingConve
         image,
         pack,
         platform,
-        filter: CoreFilter::new(pack),
+        filter: CoreFilter::new(pack, shared_filter),
         sites: BTreeMap::new(),
     };
     let wide = convention.wide();
@@ -725,12 +837,15 @@ pub(super) fn find(analysis: &Analysis, pack: Pack<'_>, convention: CallingConve
             continue;
         };
         for width in [Width::Bits32, Width::Bits64] {
-            if !address.is_multiple_of(width.bytes() as u64) {
+            if !address.is_multiple_of(width.bytes() as u64) || !scan.filter.has_width(width) {
                 continue;
             }
-            let candidates: Vec<_> = words(bytes, address, width)
-                .filter(|&c| scan.filter.may_match(c) && scan.plausible(c))
-                .collect();
+            let mut candidates = Vec::new();
+            for c in words(bytes, address, width) {
+                if scan.plausible(c) && scan.filter.may_match(c) {
+                    candidates.push(c);
+                }
+            }
             for run in
                 candidates.chunk_by(|a, b| b.address - a.address <= (width.bytes() * 3) as u64)
             {
