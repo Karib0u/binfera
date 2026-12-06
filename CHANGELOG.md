@@ -4,14 +4,31 @@ Notable changes to binfera. Format follows [Keep a Changelog](https://keepachang
 
 ## [Unreleased]
 
+## [1.3.0]
+
 ### Added
 
 - **A query contract for tools and agents.** `--query` answers one read-only question about a native image and `--decompile-serve` answers many from one analysis: the function inventory with bounds, strings with addresses (static and stack-built), one function's disassembly, callers and callees (imports and tail calls included) and cross-references. Records carry a schema version, and `binfera version --json` names the build that answered. [Query contract](docs/cli.md#query-contract)
+- **Calibrated family verdicts.** Code Origin combines code and string evidence into one calibrated score, and reports the verdict, the evidence it rests on and up to three reasons. The CLI, MCP server, desktop app and browser share it. On the pinned holdouts, recall on unpacked malware rose from 28% to 32% at the same 92% precision, with no false positives on 155 benign files.
+- **Functions ranked by how worth reading they are.** Learned triage models rank functions from native recovery, then again once capa finishes. The function list defaults to that order, and tooltips and MCP `list_functions` give the top reasons.
+- **API hash resolution.** x86 and x64 API hashes resolve from offline packs; the Core pack is bundled and the desktop app accepts a Full pack. Resolved calls get their prototypes in decompiled code. [API hash resolution](docs/api-hash-resolution.md)
+- **Packing diagnosis.** PE, ELF and Mach-O files are classified as packed in place, carrying an embedded payload or wrapped by an installer, with the evidence for each, in `--packing`, `--image-info`, the MCP overview, First Look and comparisons.
+- **Stack strings.** Strings that code builds on the stack are recovered without emulation, on x86 and x64 (XMM-decoded ones included) and AArch64, with the instructions they came from. They appear in `--image-info`, `--query strings` and the MCP server's string search.
 
 ### Changed
 
+- **Faster function discovery.** Binfera lists a file's functions a median of 55 times sooner than Ghidra 12.2's headless analyzer, up from 15 times for 1.2.0. [Benchmarks](docs/benchmarks.md#speed-against-ghidra)
+- **Larger executable.** The command-line executable is about 45 MB larger, because it now carries precompiled FLIRT signature indexes (about 80 MB to 125 MB in a macOS arm64 build).
 - **Analysis progress you can see and trust.** The browser and desktop toolbars show what is running and how far along it is, and open onto each step; it is the one place progress shows. The bar follows time rather than fixed stage shares: it waits until it can measure, follows each decompiler worker's pace by function size, and fills when the run ends. Mobile shows the same estimate. The search box stays centred while the status comes and goes.
 - **`--progress`.** The CLI reports recovery, capability extraction and matching progress on stderr, and `--decompile-all` records carry function sizes (`weights`) and each shard's share (`shard_weight`). [CLI guide](docs/cli.md#useful-flags)
+- **Calmer workspace.** The family verdict, triage reasons, resolved API hashes and packing notices fit the existing layout. The banner above decompiled code now appears only for in-place packing; an embedded payload is a single muted line on the overview.
+
+### Fixed
+
+- **`BINFERA_RULES_DIR` no longer blocks other modes.** With the variable set, `--decompile-serve`, `--decompile-all`, `--decompile-function`, `--emulate`, `--image-info` and `--query` were refused with "cannot be used with '--rules'". An explicit `--rules` with those modes is still an error.
+- **MIPS recovery.** Every MIPS function was treated as never returning, because the delay slot after `jr $ra` hid the return, so recovery cut each one short at its first call and lost about two thirds of the instructions.
+- **x86 and x64 padding.** Native recovery stops at 16 or more zero bytes instead of decoding the padding as code.
+- **Desktop layout.** The status bar stays in view, and the Agent transcript scrolls on its own as messages arrive.
 
 ## [1.2.0]
 
