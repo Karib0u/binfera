@@ -102,9 +102,21 @@ struct Cli {
     #[arg(long, conflicts_with_all = ["decompile_function", "dump_code_layout", "dump_features", "dump_matches", "file_only", "rules", "signatures", "tag"])]
     decompile_all: bool,
 
-    /// Serve single-function decompilation requests over stdin/stdout JSONL.
-    #[arg(long, hide = true, conflicts_with_all = ["decompile_function", "emulate", "image_info", "dump_code_layout", "dump_features", "dump_matches", "file_only", "rules", "signatures", "tag"])]
+    /// Answer decompilation and query requests over stdin/stdout JSONL from one analysis of the
+    /// file (requires decompiler feature). The first record is the function inventory; see
+    /// "Query contract" in docs/cli.md for the requests and records.
+    #[arg(long, conflicts_with_all = ["decompile_function", "emulate", "image_info", "dump_code_layout", "dump_features", "dump_matches", "file_only", "rules", "signatures", "tag"])]
     decompile_serve: bool,
+
+    /// Answer one query-contract request and exit: functions, strings, or (with --address)
+    /// callers, callees, xrefs, disasm, decompile. Prints one JSON record (requires decompiler
+    /// feature). Never runs or changes the sample.
+    #[arg(long, value_name = "OP", value_parser = clap::builder::PossibleValuesParser::new(["decompile", "functions", "callers", "callees", "xrefs", "disasm", "strings"]), conflicts_with_all = ["decompile_function", "decompile_all", "decompile_serve", "emulate", "image_info", "packing", "triage", "dump_code_layout", "dump_features", "dump_matches", "file_only", "rules", "signatures", "tag"])]
+    query: Option<String>,
+
+    /// With --query: the virtual address the request is about.
+    #[arg(long, value_name = "ADDR", value_parser = parse_function_address, requires = "query")]
+    address: Option<u64>,
 
     /// With --decompile-all: decompile only shard INDEX of COUNT (`INDEX/COUNT`, zero-based). Every
     /// shard lists all functions in its `start` record. Recovered functions are balanced by
@@ -321,6 +333,11 @@ enum Command {
         #[arg(long = "no-detail")]
         no_detail: bool,
     },
+
+    /// Print the version, rules release, source commit and query-contract schema.
+    ///
+    /// With --json, one JSON object for tools that record which binfera produced a result.
+    Version,
 
     /// Query offline malware-family and trusted-software fingerprint packs.
     Family {
@@ -592,6 +609,10 @@ fn run(cli: &Cli) -> Result<ExitCode, CliError> {
         }
         Some(Command::Fingerprint { input, no_detail }) => {
             run_fingerprint(cli, input, !no_detail)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        Some(Command::Version) => {
+            print_version(cli.json);
             return Ok(ExitCode::SUCCESS);
         }
         Some(Command::Family { command }) => {
@@ -908,6 +929,10 @@ fn run_analysis(cli: &Cli, timings: &mut Timings) -> Result<(), CliError> {
 
     if cli.decompile_serve {
         return run_decompile_serve(&bytes, cli);
+    }
+
+    if let Some(op) = &cli.query {
+        return run_query(&bytes, cli, op, cli.address);
     }
 
     if cli.packing {
@@ -1380,9 +1405,43 @@ fn run_emulation(cli: &Cli, bytes: &[u8], address: u64) -> Result<(), CliError> 
     Ok(())
 }
 
+fn print_version(json: bool) {
+    #[cfg(all(feature = "decompiler", not(target_arch = "wasm32")))]
+    let (decompiler, schema) = (true, Some(binfera::decompiler::QUERY_SCHEMA));
+    #[cfg(any(not(feature = "decompiler"), target_arch = "wasm32"))]
+    let (decompiler, schema): (bool, Option<u32>) = (false, None);
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "version": env!("CARGO_PKG_VERSION"),
+                "rules": binfera::RULES_PIN,
+                "commit": binfera::BUILD_COMMIT,
+                "decompiler": decompiler,
+                "query_schema": schema,
+            })
+        );
+    } else {
+        println!("binfera {}", binfera::VERSION_STRING);
+    }
+}
+
 #[cfg(all(feature = "decompiler", not(target_arch = "wasm32")))]
 fn run_decompile_serve(bytes: &[u8], cli: &Cli) -> Result<(), CliError> {
     decompile_serve::run(bytes, cli)
+}
+
+#[cfg(all(feature = "decompiler", not(target_arch = "wasm32")))]
+fn run_query(bytes: &[u8], cli: &Cli, op: &str, address: Option<u64>) -> Result<(), CliError> {
+    decompile_serve::run_once(bytes, cli, op, address)
+}
+
+#[cfg(any(not(feature = "decompiler"), target_arch = "wasm32"))]
+fn run_query(_: &[u8], _: &Cli, _: &str, _: Option<u64>) -> Result<(), CliError> {
+    Err(CliError::new(
+        E_CORRUPT_FILE,
+        "--query requires a native build with --features decompiler",
+    ))
 }
 
 #[cfg(any(not(feature = "decompiler"), target_arch = "wasm32"))]

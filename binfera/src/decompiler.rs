@@ -34,7 +34,8 @@ pub use batch::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use batch::{
     decompile_all_cached, decompile_all_or_prepare_workers, prepare_decompile_all,
-    prepare_decompile_all_with_signature_jobs, OnDemandDecompiler,
+    prepare_decompile_all_with_signature_jobs, FoundString, FunctionSummary, NamedAddress,
+    OnDemandDecompiler, ReferenceSite, References, QUERY_SCHEMA,
 };
 
 mod api_hashes;
