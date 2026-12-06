@@ -328,6 +328,16 @@ export interface Analysis {
   loading: { label: string; fraction: number | null; stage?: "engine" | "data" } | null;
   /** True once every download is done and the engine can run: the analysis proper has started. */
   ready?: boolean;
+  /** Each listed function's size in instructions, from the decompiler's inventory. */
+  weights?: ReadonlyMap<number, number>;
+  /** How many decompiler workers share the functions. */
+  shards?: number;
+  /** Per decompiler worker: the instructions it was dealt and those it has decompiled. */
+  shardWork?: { planned: number; done: number }[];
+  /** The engine's own reports: where recovery is before functions are listed, and capabilities' phase. */
+  engineProgress?: { recovery?: string; capa?: { phase: string; done: number; total: number } };
+  /** True while code-origin matching runs; it only runs when there are packs to match. */
+  familyRunning?: boolean;
   settled: boolean;
   done: boolean;
 }

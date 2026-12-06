@@ -2,7 +2,7 @@ import type { Analysis, CapaRule } from "../types";
 import { hex } from "../workspace/labels";
 import { useMemo, useState } from "react";
 import { useMobile } from "../workspace/useMobile";
-import { TooLarge, ProgressCard } from "./AnalysisStatus";
+import { TooLarge, CapabilitiesPending } from "./AnalysisStatus";
 
 /** ATT&CK tactics, the ones that say the most about a sample first. */
 const TACTICS = ["Impact", "Credential Access", "Privilege Escalation", "Defense Evasion", "Command and Control", "Exfiltration", "Lateral Movement", "Collection", "Persistence", "Execution", "Discovery", "Initial Access", "Reconnaissance", "Resource Development"];
@@ -122,7 +122,7 @@ export function CapabilityView({ a, fileLevel, onGoto, owner }: { a: Analysis; f
   const refusal = a.tooLarge ?? a.capaTooLarge;
   if (refusal) return <div className="view"><h2 className="caps-title">Capabilities</h2><TooLarge message={refusal} whole={!!a.tooLarge} /></div>;
   if (a.capaError) return <div className="view"><div className="notice error">Capability analysis failed: {a.capaError}</div></div>;
-  if (!a.capa) return <ProgressCard a={a} />;
+  if (!a.capa) return <CapabilitiesPending />;
   const count = sections.reduce((n, s) => n + s.rules.length, 0);
 
   return (

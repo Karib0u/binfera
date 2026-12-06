@@ -38,11 +38,20 @@ pub use options::{BatchOptions, RetryPolicy};
 
 pub type InstructionRow = (u64, String, String);
 
+// `Start` is sent once per run, so it stays inline rather than boxed.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum BatchEvent {
     Start {
         functions: Vec<u64>,
+        /// Each listed function's size in instructions, in `functions` order: how much
+        /// decompiling it takes, roughly, for a front end's progress. Empty where unknown.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        weights: Vec<u32>,
+        /// With `--shard`: the total weight of the functions this shard decompiles.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        shard_weight: Option<u64>,
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
         names: BTreeMap<u64, String>,
         /// Globals the program fills with `GetProcAddress` and a literal name, by address: the API
@@ -218,6 +227,7 @@ fn decompile_all_impl(
         }
         _ => {
             let started = std::time::Instant::now();
+            crate::progress::report("recover", 0, 0);
             let (facts, native) = options.prepare(bytes, signature_jobs)?;
             let mut triage = options.collect_triage(&native);
             facts.mark_triage_libraries(&mut triage);
@@ -233,6 +243,7 @@ fn decompile_all_impl(
                     return Ok(Some((function_count, triage)));
                 }
             }
+            crate::progress::report("decompiler", 0, 0);
             let mut session = facts.open_timed(&native, started)?;
             let native_seeds = options.evidence.then(|| native.seeds.clone());
             let (analysis, rejected) = selection::select_analysis(bytes, native, &mut session);
@@ -242,14 +253,52 @@ fn decompile_all_impl(
     session.set_limits(options.limits)?;
     let functions = selection::listed_functions(&analysis, &rejected, &session);
     let addresses: Vec<u64> = functions.iter().copied().collect();
+    let weights: Vec<u32> = addresses
+        .iter()
+        .map(|address| {
+            analysis.functions.get(address).map_or(1, |function| {
+                function
+                    .blocks
+                    .iter()
+                    .map(|block| block.insns.len())
+                    .sum::<usize>()
+                    .clamp(1, u32::MAX as usize) as u32
+            })
+        })
+        .collect();
+    let mut queue: VecDeque<u64> = match shard {
+        Some((index, count)) if count > 1 => {
+            let weighted = weights
+                .iter()
+                .map(|&weight| weight as usize)
+                .zip(addresses.iter().copied())
+                .collect();
+            balanced_shard(weighted, index, count).into()
+        }
+        _ => addresses.iter().copied().collect(),
+    };
+    // What this shard was dealt, for a front end to see which shard will finish last.
+    let shard_weight = matches!(shard, Some((_, count)) if count > 1).then(|| {
+        let by_address: BTreeMap<u64, u32> = addresses
+            .iter()
+            .copied()
+            .zip(weights.iter().copied())
+            .collect();
+        queue
+            .iter()
+            .map(|address| u64::from(by_address[address]))
+            .sum::<u64>()
+    });
     // The viewer reads branches out of the listing, and AArch64 text is not x86's.
     let arch_name = analysis.image.architecture.name();
     emit(BatchEvent::Start {
+        shard_weight,
         names: addresses
             .iter()
             .filter_map(|&a| session.function_name(a).map(|n| (a, n)))
             .collect(),
         functions: addresses.clone(),
+        weights: weights.clone(),
         triage,
         resolved: session.resolved_imports().clone(),
         resolved_api_hashes: session.resolved_api_hashes().to_vec(),
@@ -268,26 +317,6 @@ fn decompile_all_impl(
     // Cap on callees found only through decompiled text, so a pathological image stays bounded.
     const MAX_EXTRA: usize = 2000;
     let mut seen: std::collections::BTreeSet<u64> = addresses.iter().copied().collect();
-    let mut queue: VecDeque<u64> = match shard {
-        Some((index, count)) if count > 1 => {
-            let weighted = addresses
-                .into_iter()
-                .map(|address| {
-                    let weight = analysis.functions.get(&address).map_or(1, |function| {
-                        function
-                            .blocks
-                            .iter()
-                            .map(|block| block.insns.len())
-                            .sum::<usize>()
-                            .max(1)
-                    });
-                    (weight, address)
-                })
-                .collect();
-            balanced_shard(weighted, index, count).into()
-        }
-        _ => addresses.into(),
-    };
     let mut deferred = match &options.retry {
         RetryPolicy::Only(addresses) => {
             queue.clear();

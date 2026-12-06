@@ -202,6 +202,12 @@ fn timed<T>(slot: &mut std::time::Duration, f: impl FnOnce() -> T) -> T {
     value
 }
 
+/// [`timed`] for loading and recovery, which also tells a progress hook the phase began.
+fn recovering<T>(slot: &mut std::time::Duration, f: impl FnOnce() -> T) -> T {
+    crate::progress::report("recover", 0, 0);
+    timed(slot, f)
+}
+
 /// port of `get_input_format_from_cli` + `get_extractor_from_cli`: PE/ELF go
 /// through the file-scope extractors (`crate::extract`) plus, unless
 /// `options.file_only` asked to stop there, the code-analysis pipeline
@@ -351,7 +357,7 @@ fn extract_pe_input(
     options: &AnalysisOptions,
     timings: &mut PhaseTimings,
 ) -> Result<LoadedInput, AnalysisError> {
-    let (mut features, analysis, libraries) = timed(&mut timings.load_and_recover, || {
+    let (mut features, analysis, libraries) = recovering(&mut timings.load_and_recover, || {
         let features = extract_pe(bytes).map_err(AnalysisError::PeExtract)?;
         let x86 = features.global_features.iter().any(|feature| {
             matches!(feature, crate::features::Feature::Arch(arch) if arch == "i386" || arch == "amd64")
@@ -440,7 +446,7 @@ fn extract_elf_input(
 ) -> Result<LoadedInput, AnalysisError> {
     let repaired = without_corrupt_section_headers(original);
     let bytes = repaired.as_deref().unwrap_or(original);
-    let mut features = timed(&mut timings.load_and_recover, || extract_elf(bytes))
+    let mut features = recovering(&mut timings.load_and_recover, || extract_elf(bytes))
         .map_err(AnalysisError::ElfExtract)?;
     if repaired.is_some() {
         features.sample_hashes = extract::sample_hashes(original);
@@ -448,7 +454,7 @@ fn extract_elf_input(
     if options.file_only {
         return Ok(file_only_input(features));
     }
-    let analysis = match timed(&mut timings.load_and_recover, || recovery::analyze(bytes)) {
+    let analysis = match recovering(&mut timings.load_and_recover, || recovery::analyze(bytes)) {
         Ok(analysis) => analysis,
         // Keep file-level features when recovery cannot decode the CPU or ISA/ABI profile.
         Err(RecoveryError::Image(
@@ -484,7 +490,7 @@ fn extract_macho_input(
     options: &AnalysisOptions,
     timings: &mut PhaseTimings,
 ) -> Result<LoadedInput, AnalysisError> {
-    let (mut features, analysis) = timed(&mut timings.load_and_recover, || {
+    let (mut features, analysis) = recovering(&mut timings.load_and_recover, || {
         let features =
             extract_macho(bytes, options.arch.as_deref()).map_err(AnalysisError::MachoExtract)?;
         let analysis = recovery::analyze_macho(bytes, options.arch.as_deref())
@@ -531,7 +537,7 @@ fn extract_dotnet_input(
     options: &AnalysisOptions,
     timings: &mut PhaseTimings,
 ) -> Result<LoadedInput, AnalysisError> {
-    let pe = timed(&mut timings.load_and_recover, || {
+    let pe = recovering(&mut timings.load_and_recover, || {
         extract::dotnet::load(bytes)
     })
     .map_err(AnalysisError::DotnetExtract)?;
@@ -552,7 +558,7 @@ fn extract_sc_input(
     options: &AnalysisOptions,
     timings: &mut PhaseTimings,
 ) -> Result<LoadedInput, AnalysisError> {
-    let (mut features, analysis) = timed(&mut timings.load_and_recover, || {
+    let (mut features, analysis) = recovering(&mut timings.load_and_recover, || {
         let features = extract_sc(bytes, architecture, os);
         let analysis =
             recovery::analyze_shellcode(bytes, architecture).map_err(AnalysisError::ScRecover)?;

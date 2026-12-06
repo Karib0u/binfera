@@ -91,6 +91,7 @@ Mach-O is detected automatically (or forced with `-f macho`), for thin or univer
 | `--jobs <N>` | Threads for rules and matching; with `--decompile-all`, worker processes |
 | `--max-instructions <N>` | Refuse a file once recovery has decoded N instructions (exit status 14) |
 | `--timing` | Per-phase timings on stderr and `timings` in decompiler JSON |
+| `--progress` | Progress through recovery, capability extraction and matching on stderr, one JSON line each: `{"type":"progress","phase":"match","done":120,"total":480}`. Phases are `recover` and `decompiler` (no count), then `extract` and `match` (per function); at most ten lines a second per phase |
 | `--no-resource-retry` | With `--decompile-all`, emit resource-limited records without automatically retrying them |
 | `--resource-retry` | With `--decompile-function`, retry with a larger budget for baseline analysis |
 
@@ -108,14 +109,14 @@ Use `--triage-pack base.bxfam` to apply the pack's trusted string filter. Withou
 
 `--decompile-all` emits NDJSON in this order:
 
-1. `start`: sorted `functions`, optional `names` (decimal address keys to supplied names), optional `resolved` (decimal addresses of globals the program fills with `GetProcAddress` and a literal name, to the API each holds), architecture, packing and warnings.
+1. `start`: sorted `functions` with their sizes in instructions (`weights`, in the same order), optional `names` (decimal address keys to supplied names), optional `resolved` (decimal addresses of globals the program fills with `GetProcAddress` and a literal name, to the API each holds), architecture, packing and warnings.
 2. `function`: text when available, assembly, graph, calls and data references. A resource-limited attempt retains its name and supporting data and sets `retry_pending: true`.
 3. `settled`: all ordinary attempts have finished. Consumers can build indexes and enable reports now.
 4. Deferred retry results, followed by `done`. A later record replaces an earlier record for the same address. Retries can discover additional callees after `settled`.
 
 On native builds, `--decompile-all` uses up to eight available cores when native recovery finds at least 16 functions. Smaller batches run in-process by default. Use `--jobs 1` for serial decompilation or `--jobs N` to set a worker limit explicitly, capped at 16 and the available cores. With multiple workers, function records stream as they finish.
 
-`--shard INDEX/COUNT` assigns the largest recovered functions first, by instruction count, to the lightest shard. Every shard lists the full inventory, and the shards collectively cover it once. Consumers deduplicate by address because shards can discover the same additional callee.
+`--shard INDEX/COUNT` assigns the largest recovered functions first, by instruction count, to the lightest shard. Every shard lists the full inventory, and the shards collectively cover it once. Each shard's `start` record gives the instructions it was dealt as `shard_weight`, so a consumer can tell which shard will finish last. Consumers deduplicate by address because shards can discover the same additional callee.
 
 The default retry policy is deferred, capped at 16 resource retries per image. Ordinary workers finish first. The CLI distributes retries across up to the same number of workers, with one session per worker and the same recovery snapshot. Each retry uses baseline analysis and has 25 seconds and 60,000,000 work units for the whole native request, with a 100,000-instruction limit. `--no-resource-retry` leaves the pending records in the completed stream. An explicit `--decompile-function ADDRESS --resource-retry --json` retries one function with these limits and includes available line mappings and stack symbols.
 

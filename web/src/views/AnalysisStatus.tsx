@@ -1,38 +1,15 @@
-import { NATIVE } from "../engine/assets";
-import { downloadProgress } from "../analysisProgress";
 import type { Analysis } from "../types";
 import { packingAffectsCode, packingSentence } from "../packing";
 
-/** Downloading happens first; capabilities and decompilation then run side by side, each with its own progress. */
-export function ProgressCard({ a }: { a: Analysis }) {
-  // Downloads come in two parts with the file read between them; the step stays active for all of it.
-  const downloading = !!a.loading || (!a.ready && !NATIVE);
-  const total = a.order.length, done = a.functions.size;
-  const decompiled = total ? done / total : null;
-  const steps = [
-    { name: "Download the engine and rules", note: downloading ? a.loading?.label ?? "Reading the file" : "First visit only, then cached by your browser", state: downloading ? "active" : "done", fraction: downloading ? downloadProgress(a) : 1 },
-    { name: "Match capabilities", note: "capa rules run on your device", state: downloading ? "todo" : "active", fraction: null },
-    { name: "Decompile functions", note: total ? `${done} of ${total}` : "Recovering functions from the file", state: downloading ? "todo" : "active", fraction: decompiled },
-  ] as const;
+/**
+ * The Capabilities section before matching ends. Progress itself is in the toolbar (the header on
+ * mobile), so this only says what will appear here.
+ */
+export function CapabilitiesPending() {
   return (
-    <div className="view progress-card">
-      <h2>{downloading ? "Getting ready" : "Analyzing"}</h2>
-      <p className="fine">Everything runs in your browser. Nothing is uploaded.</p>
-      <ol className="steps">
-        {steps.map((st, i) => (
-          <li key={st.name} className={st.state}>
-            <span className="num">{st.state === "done" ? "✓" : i + 1}</span>
-            <span className="step-body">
-              <b>{st.name}</b><small>{st.note}</small>
-              {st.state === "active" && (
-                <span className={"pbar" + (st.fraction === null ? " indeterminate" : "")} role="progressbar" aria-label={st.name} aria-valuemin={0} aria-valuemax={100} aria-valuenow={st.fraction === null ? undefined : Math.round(st.fraction * 100)}>
-                  <i style={{ width: st.fraction === null ? undefined : `${Math.max(3, st.fraction * 100)}%` }} />
-                </span>
-              )}
-            </span>
-          </li>
-        ))}
-      </ol>
+    <div className="view caps-pending">
+      <h2 className="caps-title">Capabilities</h2>
+      <p className="fine">They appear here when rule matching finishes.</p>
     </div>
   );
 }

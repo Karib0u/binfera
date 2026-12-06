@@ -11,7 +11,7 @@ import type { RawCodeOptions } from "./engine/engine.worker";
 import { shellcodePayload } from "./engine/shellcode";
 
 type Event =
-  | { type: "start"; warnings?: string[]; functions: number[]; names?: Record<string, string>; resolved?: Record<string, string>; resolved_api_hashes?: ResolvedApiHash[]; arch?: Arch; packed?: Packing | null; triage?: Record<string, TriageProfile> }
+  | { type: "start"; warnings?: string[]; functions: number[]; weights?: number[]; shard_weight?: number; names?: Record<string, string>; resolved?: Record<string, string>; resolved_api_hashes?: ResolvedApiHash[]; arch?: Arch; packed?: Packing | null; triage?: Record<string, TriageProfile> }
   | { type: "settled" }
   | { type: "done"; warnings?: string[] }
   | ({ type: "function" } & DecompiledFunction);
@@ -81,6 +81,12 @@ export async function analyze(file: File, onUpdate: (a: Analysis) => void, signa
       for (const address of e.functions) functionAddresses.add(address);
       // Shard zero supplies the profiles. Keep earlier discoveries and publish the inventory with its ranking.
       inventoryReady ||= shard === undefined || shard === 0;
+      if (shard !== undefined && e.shard_weight !== undefined) (a.shardWork ??= [])[shard] = { planned: e.shard_weight, done: 0 };
+      if (e.weights?.length === e.functions.length) {
+        const weights = new Map(a.weights);
+        e.functions.forEach((address, i) => weights.set(address, e.weights![i]));
+        a.weights = weights;
+      }
       if (inventoryReady) a.order = [...functionAddresses].sort((x, y) => x - y);
       for (const [address, name] of Object.entries(e.names ?? {})) {
         const at = Number(address);
@@ -112,6 +118,9 @@ export async function analyze(file: File, onUpdate: (a: Analysis) => void, signa
       if (a.functions.has(e.address) && !a.functions.get(e.address)?.retry_pending) return;
       a.functions.set(e.address, e);
       functionsChanged = true;
+      // Progress counts what each worker was dealt; a callee none was dealt is extra.
+      const work = shard !== undefined ? a.shardWork?.[shard] : undefined;
+      if (work && !e.retry_pending) work.done += a.weights?.get(e.address) ?? 0;
       // A callee the decompiler found that recovery never listed: make it a navigable function.
       if (!functionAddresses.has(e.address)) {
         functionAddresses.add(e.address);
@@ -371,6 +380,7 @@ export async function analyze(file: File, onUpdate: (a: Analysis) => void, signa
     await runEngine(
       { kind: "capa", module: assets.module, sample: bytes.slice(0), data: assets.data("capa"), rules: assets.rules, raw },
       (l) => (json += l), stop.signal,
+      (p) => { a.engineProgress = { ...a.engineProgress, capa: p }; flush(); },
     );
     a.capa = summarizeCapa(JSON.parse(json), raw ? 0 : undefined);
     if (!stop.signal.aborted) {
@@ -381,11 +391,14 @@ export async function analyze(file: File, onUpdate: (a: Analysis) => void, signa
 
   // Natively one run does the sharding itself (`--jobs`), so it is a single request here.
   const shards = NATIVE || raw ? 1 : decompileWorkers(bytes.byteLength);
+  a.shards = shards;
   const decompile = () => Promise.all(
     Array.from({ length: shards }, (_, i) =>
       runEngine(
         { kind: "decompile", module: assets.module, sample: bytes.slice(0), data: assets.data("decompile", i === 0), shard: [i, shards], raw },
         line => { onLine(line, i); if (sha256 && engineId) decompLines.push(line); }, stop.signal,
+        // Every shard recovers the same program; the first one speaks for all of them.
+        i === 0 ? (p) => { if (!inventoryReady) { a.engineProgress = { ...a.engineProgress, recovery: p.phase }; flush(); } } : undefined,
       ),
     ),
   ).then(() => { decompComplete = !stop.signal.aborted; }).catch((e) => failed(e, (m) => (a.decompileError = m), true));
@@ -394,7 +407,9 @@ export async function analyze(file: File, onUpdate: (a: Analysis) => void, signa
     if (raw) return;
     const packs = await loadFamilyPacks();
     if (!packs.length || stop.signal.aborted) return;
-    await matchWithPacks(packs, stop.signal, { module: assets.module, data: assets.data("capa") });
+    a.familyRunning = true;
+    try { await matchWithPacks(packs, stop.signal, { module: assets.module, data: assets.data("capa") }); }
+    finally { a.familyRunning = false; }
   })().catch((e) => failed(e, (m) => (a.familyError = m), false));
 
   // Decompiled functions are what the page shows first, so on a constrained device they go
