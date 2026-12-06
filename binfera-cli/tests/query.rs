@@ -198,3 +198,37 @@ fn version_json_names_the_build_and_schema() {
     assert_eq!(version["decompiler"], true);
     assert_eq!(version["query_schema"], 1);
 }
+
+#[test]
+fn rules_in_the_environment_do_not_block_ruleless_modes() {
+    // `BINFERA_RULES_DIR` is clap's fallback for `--rules`. Tools set it for capability runs;
+    // the decompiler and query modes must still start with it in the environment.
+    for args in [
+        vec!["--query", "functions"],
+        vec!["--decompile-serve"],
+        vec!["--image-info"],
+    ] {
+        let output = binfera()
+            .arg(FIXTURE)
+            .args(&args)
+            .env("BINFERA_RULES_DIR", env!("CARGO_MANIFEST_DIR"))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn explicit_rules_with_a_ruleless_mode_is_still_an_error() {
+    let output = binfera()
+        .args([FIXTURE, "--query", "functions", "--rules", "rules"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("cannot be used with '--rules"));
+}
