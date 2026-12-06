@@ -59,6 +59,9 @@ macro_rules! rules_pin {
 }
 use rules_pin;
 
+/// The source commit this build was made from.
+pub const BUILD_COMMIT: &str = env!("BINFERA_BUILD_COMMIT");
+
 /// `binfera --version`: the version, rules release, and source commit.
 pub const VERSION_STRING: &str = concat!(
     env!("CARGO_PKG_VERSION"),

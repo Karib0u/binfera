@@ -4,6 +4,10 @@ Notable changes to binfera. Format follows [Keep a Changelog](https://keepachang
 
 ## [Unreleased]
 
+### Added
+
+- **A query contract for tools and agents.** `--query` answers one read-only question about a native image and `--decompile-serve` answers many from one analysis: the function inventory with bounds, strings with addresses (static and stack-built), one function's disassembly, callers and callees (imports and tail calls included) and cross-references. Records carry a schema version, and `binfera version --json` names the build that answered. [Query contract](docs/cli.md#query-contract)
+
 ### Changed
 
 - **Analysis progress you can see and trust.** The browser and desktop toolbars show what is running and how far along it is, and open onto each step; it is the one place progress shows. The bar follows time rather than fixed stage shares: it waits until it can measure, follows each decompiler worker's pace by function size, and fills when the run ends. Mobile shows the same estimate. The search box stays centred while the status comes and goes.

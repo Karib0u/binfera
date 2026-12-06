@@ -24,6 +24,10 @@ binfera diff release-1.0.fp new.exe
 # Decompile one function as JSON (needs a build with the decompiler).
 binfera sample.exe --decompile-function 0x140001000 --json
 
+# Who calls CreateFileW? Find its import slot, then the functions that call through it.
+slot=$(binfera sample.exe --image-info | jq '.imports[] | select(.name == "CreateFileW") | .va')
+binfera sample.exe --query callers --address "$(printf '%x' "$slot")"
+
 # Decompile every function, one JSON object per line, using four worker processes.
 binfera sample.exe --decompile-all --jobs 4
 ```
@@ -121,3 +125,46 @@ On native builds, `--decompile-all` uses up to eight available cores when native
 The default retry policy is deferred, capped at 16 resource retries per image. Ordinary workers finish first. The CLI distributes retries across up to the same number of workers, with one session per worker and the same recovery snapshot. Each retry uses baseline analysis and has 25 seconds and 60,000,000 work units for the whole native request, with a 100,000-instruction limit. `--no-resource-retry` leaves the pending records in the completed stream. An explicit `--decompile-function ADDRESS --resource-retry --json` retries one function with these limits and includes available line mappings and stack symbols.
 
 Records carry `ms` by default; `timings` needs `--timing`. Older streams without `settled` can use `done` as the readiness signal. The library side of the stream is in [Decompiler design](decompiler-design.md#batch-stream).
+
+## Query contract
+
+`--query` and `--decompile-serve` answer read-only questions about a native image (PE, ELF, Mach-O, raw shellcode) from one analysis of it. They are meant for tools and AI agents that drive `binfera` as a subprocess. Nothing here runs or changes the sample; emulation is a separate option (`--emulate`). Both need a build with the decompiler, which every release has.
+
+Every query record carries `"schema": 1`. Fields may be added within a schema version; renaming or removing one, or changing its meaning, bumps it. `binfera version --json` prints the version, rules release, commit and `query_schema`, so a tool can record exactly which build answered.
+
+### One question: `--query`
+
+```sh
+binfera sample.exe --query functions                       # inventory
+binfera sample.exe --query strings                         # strings with addresses
+binfera sample.exe --query disasm  --address 0x140001000   # one function's instructions
+binfera sample.exe --query callees --address 0x140001000
+binfera sample.exe --query callers --address 0x140003010   # a function or an import slot
+binfera sample.exe --query xrefs   --address 0x140003010
+binfera sample.exe --query decompile --address 0x140001000 # the --decompile-all function record
+```
+
+`--address` is hexadecimal, with or without `0x`, as for `--decompile-function`. The command prints one JSON record. If the request cannot be answered (no address, no recovered function at it), the record has `"type": "error"` and the exit status is `2`.
+
+### A session: `--decompile-serve`
+
+`--decompile-serve` analyses the file once, prints a `ready` record, then reads one JSON request per line on stdin and answers each with one line on stdout, until stdin closes. Repeat questions do not analyse the image again, so a tool asking many questions about one file should use it.
+
+The `ready` record holds `schema`, `binfera` (the version string), `functions` (entry addresses), `names` (decimal address keys), `arch`, `resolved_api_hashes`, `ops` (the operations this build answers) and, when profiles exist, `triage`.
+
+A request is `{"op": "<op>", "address": <address>}`. `address` is a number, or a string read as hexadecimal. Without `op`, the request is a decompilation, as before the query operations existed. An unknown op, a missing address or an address with no function gives an `error` record (`op`, `error`, and `address` when one was given); the session goes on.
+
+### Records
+
+| `op` | Needs `address` | Record fields |
+|---|---|---|
+| `functions` | no | `functions`: `address`, `name` (when known), `bounds` (`[first instruction, end of last]`), `instructions` (count). Bounds need not be contiguous; a function found outside recovery has neither. |
+| `strings` | no | `strings`: `address`, `value`, `encoding` (`ascii`, `utf16`), `kind` (`static` in a non-executable section; `stack` or `stack_xmm_xor` when code builds it), `function` (stack strings, when known), `truncated` (values over 1,024 characters). Static strings are runs of at least 4 printable characters. |
+| `disasm` | a function | `address`, `instructions`: `[address, hex bytes, text]` rows in address order, for every recovered block. |
+| `callees` | a function | `address`, `callees`: `address`, `name`, `import` (an import called through its slot), `tail` (reached only by a jump to another function's entry). |
+| `callers` | a function, an import slot or a call target | `address`, `callers`: the functions that call it, with `name` and `tail`. |
+| `xrefs` | any address | `address`, `code` and `data`: `from` (the referring instruction) and `functions` (the recovered functions holding it; several when bodies are shared). |
+| `decompile` | any address | The `function` record of the [decompilation stream](#decompilation-stream), with no `schema` field. |
+
+Callers and callees come from the instructions recovery decoded: direct calls, calls through an import slot, and jumps to another function's entry. Calls through registers or computed tables are not resolved. Addresses are virtual addresses, as decimal numbers in records.
+

@@ -27,7 +27,10 @@ mod listings;
 #[cfg(not(target_arch = "wasm32"))]
 mod on_demand;
 #[cfg(not(target_arch = "wasm32"))]
-pub use on_demand::OnDemandDecompiler;
+pub use on_demand::{
+    FoundString, FunctionSummary, NamedAddress, OnDemandDecompiler, ReferenceSite, References,
+    QUERY_SCHEMA,
+};
 mod options;
 pub(super) use crate::extract::recovery::listing::{self as selection, needs_compatibility};
 use crate::image_info::unsupported_elf_cpu;

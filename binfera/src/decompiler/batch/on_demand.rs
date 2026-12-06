@@ -1,5 +1,10 @@
 use super::*;
 
+mod queries;
+pub use queries::{
+    FoundString, FunctionSummary, NamedAddress, ReferenceSite, References, QUERY_SCHEMA,
+};
+
 /// A recovered native image and its reusable single-function session.
 #[doc(hidden)]
 pub struct OnDemandDecompiler {
@@ -8,6 +13,8 @@ pub struct OnDemandDecompiler {
     functions: BTreeSet<u64>,
     references: BTreeMap<u64, Vec<u64>>,
     triage: Profiles,
+    /// Lookups for the query operations, built on the first query that needs them.
+    index: std::sync::OnceLock<queries::QueryIndex>,
 }
 
 impl OnDemandDecompiler {
@@ -48,6 +55,7 @@ impl OnDemandDecompiler {
             functions,
             references,
             triage,
+            index: std::sync::OnceLock::new(),
         })
     }
 
