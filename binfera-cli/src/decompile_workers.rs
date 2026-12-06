@@ -194,6 +194,10 @@ pub(super) fn run(
                     if !triage.is_empty() {
                         event["triage"] = serde_json::to_value(&triage).map_err(error)?;
                     }
+                    // One worker's share means nothing once the stream is merged.
+                    if let Some(fields) = event.as_object_mut() {
+                        fields.remove("shard_weight");
+                    }
                     emit(out, &event)?;
                     start = Some(event);
                 }

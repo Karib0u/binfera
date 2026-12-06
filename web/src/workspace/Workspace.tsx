@@ -46,7 +46,7 @@ import Wordmark from "../Wordmark";
 import BuildVersion from "../BuildVersion";
 import { ShellcodeNotice } from "../views/ShellcodeNotice";
 import { NATIVE } from "../engine/assets";
-import { overallProgress } from "../analysisProgress";
+import { ProgressLine, RunLabel, StatusPill } from "../views/RunStatus";
 import { importThunk } from "../annotations";
 import { resolvedSlots } from "../resolved";
 import { callDepths, compareImportance, importance, progress as triageProgress, triageFunctions, type FnSort } from "../triage";
@@ -477,15 +477,8 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
   const total = a.order.length;
   const done = a.functions.size;
   const totalCaps = (a.capa?.rules ?? []).filter((r) => !r.lib).length;
-  const progress = total ? done / total : 0;
-  // The bar's high-water mark for this analysis; a new file starts again from zero.
-  const barMax = useRef<{ of: string; v: number }>({ of: "", v: 0 });
-  const monotonic = (v: number) => {
-    const of = `${run}:${a.fileName}:${a.size}`;
-    if (barMax.current.of !== of) barMax.current = { of, v: 0 };
-    barMax.current.v = Math.max(barMax.current.v, v);
-    return barMax.current.v;
-  };
+  // The progress shown for this analysis; a new file starts again.
+  const runKey = `${run}:${a.fileName}:${a.size}`;
   const goto = (ad: number) => {
     const o = ownersOf(a, containment, ad)[0];
     setCursor(ad);
@@ -1241,8 +1234,9 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
   };
   const fnView = typeof sel === "number" && <FunctionView {...functionProps(sel, cursor)} renderPane={renderPane} locate={locatePane} outside={outsideOf} onPaneNavigate={navigatePanes} />;
 
-  const retryCount = [...a.functions.values()].filter((f) => f.retry_pending).length;
-  const status = a.tooLarge ? "Too large to analyze in the browser" : a.decompileError ? "Decompiler unavailable for this file" : a.done ? `${total} functions · ${totalCaps} capabilities in ${counts.caps} of them` : a.settled ? `${total.toLocaleString()} functions${NATIVE && retryCount ? ` · retrying ${retryCount} large functions` : " · matching capabilities"}` : a.loading ? a.loading.label : !a.ready && !NATIVE ? (a.image ? "Reading the file" : "Getting ready") : [!a.capa && !a.capaError && !a.capaTooLarge && "Matching capabilities", total ? `Decompiling ${done}/${total}` : "Recovering functions"].filter(Boolean).join(" · ");
+  // Finished or failed, a sentence; while running, the live estimate (`RunLabel`).
+  const status = a.tooLarge ? "Too large to analyze in the browser" : a.decompileError ? "Decompiler unavailable for this file" : a.done ? `${total} functions · ${totalCaps} capabilities in ${counts.caps} of them` : null;
+  const statusLine = status ?? <RunLabel a={a} runKey={runKey} />;
   // Announced to screen readers only when the phase changes, not for every function.
   const phase = a.tooLarge || a.decompileError || a.done ? status : a.loading || (!a.ready && !NATIVE) ? "Getting ready" : "Analyzing";
   useEffect(() => {
@@ -1265,10 +1259,6 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
     document.addEventListener("scroll", onScroll, { capture: true, passive: true });
     return () => { document.removeEventListener("scroll", onScroll, true); setChromeHidden(false); };
   }, [mobile, detail, sel]);
-  // One bar for the whole run that never moves backwards: downloads take the first part, then the analysis.
-  const fraction = monotonic(overallProgress(a, progress, NATIVE));
-  const progressBar = !a.done && <div className="bar" role="progressbar" aria-label="Analysis progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(fraction * 100)}><i style={{ width: `${Math.max(3, fraction * 100)}%` }} /></div>;
-
   const commentBox = commentEdit && <CommentEditor key={commentEdit.address} {...commentEdit} mobile={mobile} text={notes.commentAt(commentEdit.address) ?? ""}
     onSave={(text) => { notes.setComment(commentEdit.address, text); bump(); setCommentEdit(null); }} onClose={() => setCommentEdit(null)} />;
 
@@ -1288,13 +1278,13 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
             <button className="brand sm" onClick={onNew} title="Home; this file stays open" aria-label="binfera home"><Wordmark /></button>
             <div className="file">
               <b title={a.fileName}>{displayName}</b>
-              <span>{status}</span>
+              <span>{statusLine}</span>
             </div>
             <button className="m-icon" aria-label="Search" onClick={() => setPalette("")}>
               <svg viewBox="0 0 24 24" aria-hidden><circle cx="11" cy="11" r="6.5" /><path d="M16 16l4.5 4.5" /></svg>
             </button>
             <MoreMenu items={[...goMenu, { label: "Keyboard shortcuts", onClick: () => setHelp(true) }, { label: "Analyze another file", onClick: onNew }]} />
-            {progressBar}
+            <ProgressLine a={a} runKey={runKey} />
           </header>
         )}
         <ShellcodeNotice a={a} onChange={onShellcodeChange} />
@@ -1382,15 +1372,19 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
       onDrop: (e: React.DragEvent) => { setDragging(false); if (!e.dataTransfer.types.includes("Files")) return; e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) onFile(f); },
     })}>
       <header className="topbar">
+        <div className="topbar-start">
         {!embedded && <button className="brand sm" onClick={onNew} title="Home; this file stays open" aria-label="binfera home"><Wordmark /></button>}
         <div className="navbtns">
           <button className="ghost" onClick={back} disabled={!canBack} title={`Back (${isMac ? "⌥" : "Alt"}+←)`} aria-label="Back">←</button>
           <button className="ghost" onClick={forward} disabled={!canForward} title={`Forward (${isMac ? "⌥" : "Alt"}+→)`} aria-label="Forward">→</button>
         </div>
+        </div>
         <button className="searchbox" onClick={() => setPalette("")} title={`Search and go to address (${searchKey} or /)`}>
           <svg viewBox="0 0 24 24" aria-hidden><circle cx="11" cy="11" r="6.5" /><path d="M16 16l4.5 4.5" /></svg>
           <span>{embedded ? "Search both files…" : "Search functions, strings, code, addresses…"}</span><kbd>{searchKey}</kbd>
         </button>
+        <div className="topbar-end">
+        <StatusPill a={a} runKey={runKey} />
         {!compact && <button type="button" className="filechip" title={`Open file view: ${a.fileName}`} aria-label={`Open file view for ${displayName}`} onClick={() => setSel("file")}>
           <b>{displayName}</b>
           <span>{bytes(a.size)}{a.capa && ` · ${a.capa.format.toUpperCase()} ${a.capa.arch}`}</span>
@@ -1408,7 +1402,7 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
           </button>
         )}
         {topMenu.length > 0 && <MoreMenu items={topMenu} />}
-        {progressBar}
+        </div>
       </header>
 
       <ShellcodeNotice a={a} onChange={onShellcodeChange} />
@@ -1457,7 +1451,8 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
         {focus && <button className="focus-exit" onClick={() => setFocus(false)} title="Leave focus mode (F or Esc)">Exit focus</button>}
       </div>
       <footer className="statusbar">
-        <span className="sb-status">{a.done ? "●" : "◌"} {status}</span>
+        {/* While a run goes, its status is the toolbar's; the bar here keeps to the result. */}
+        <span className="sb-status">{status && <>● {status}</>}</span>
         <span className="sb-cursor">
           {here ? (
             <>

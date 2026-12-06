@@ -4,6 +4,11 @@ Notable changes to binfera. Format follows [Keep a Changelog](https://keepachang
 
 ## [Unreleased]
 
+### Changed
+
+- **Analysis progress you can see and trust.** The browser and desktop toolbars show what is running and how far along it is, and open onto each step; it is the one place progress shows. The bar follows time rather than fixed stage shares: it waits until it can measure, follows each decompiler worker's pace by function size, and fills when the run ends. Mobile shows the same estimate. The search box stays centred while the status comes and goes.
+- **`--progress`.** The CLI reports recovery, capability extraction and matching progress on stderr, and `--decompile-all` records carry function sizes (`weights`) and each shard's share (`shard_weight`). [CLI guide](docs/cli.md#useful-flags)
+
 ## [1.2.0]
 
 ### Added

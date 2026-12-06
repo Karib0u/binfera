@@ -232,13 +232,15 @@ pub fn find_static_capabilities(
     // BTreeMap, so this is already in address order and the join below is the
     // same sequence the serial loop walked.
     let functions: Vec<(&Address, &FunctionFeatures)> = freeze.functions.iter().collect();
+    let progress = crate::progress::Counter::start("match", functions.len());
     let per_function = parallel::try_map(options.jobs, &functions, |(fn_addr, func)| {
-        find_code_capabilities(ruleset, **fn_addr, func, &freeze.global_features).map_err(
-            |source| CapabilityError::Function {
+        let matched = find_code_capabilities(ruleset, **fn_addr, func, &freeze.global_features)
+            .map_err(|source| CapabilityError::Function {
                 address: **fn_addr,
                 source,
-            },
-        )
+            });
+        progress.tick();
+        matched
     })?;
 
     for ((fn_addr, _), (function_matches, bb_matches, insn_matches, feature_count)) in

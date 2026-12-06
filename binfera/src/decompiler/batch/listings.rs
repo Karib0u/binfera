@@ -91,6 +91,8 @@ pub(super) fn emit_managed_methods(
     let methods = crate::extract::dotnet::listing::method_listings(&pe).map_err(parse)?;
     let warnings = vec!["managed .NET assembly: methods are shown as IL".to_owned()];
     emit(BatchEvent::Start {
+        weights: Vec::new(),
+        shard_weight: None,
         names: methods
             .iter()
             .map(|m| (u64::from(m.token), m.name.clone()))
@@ -137,6 +139,8 @@ pub(super) fn emit_data_only_elf(
         "binfera does not decompile {cpu} code yet: showing the file's headers, symbols and strings only"
     )];
     emit(BatchEvent::Start {
+        weights: Vec::new(),
+        shard_weight: None,
         names: Default::default(),
         functions: Vec::new(),
         resolved: Default::default(),

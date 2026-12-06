@@ -117,6 +117,11 @@ struct Cli {
     #[arg(long, hide = true, requires = "decompile_batch_or_serve")]
     decompile_cache: Option<PathBuf>,
 
+    /// Report progress through recovery, capability extraction and matching on stderr, as JSON
+    /// lines: `{"type":"progress","phase":"match","done":120,"total":480}`.
+    #[arg(long)]
+    progress: bool,
+
     /// Leave resource-limited functions for an explicit retry.
     #[arg(long, requires = "decompile_all", conflicts_with = "decompile_retry")]
     no_resource_retry: bool,
@@ -388,6 +393,9 @@ impl From<AnalysisError> for CliError {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if cli.progress {
+        binfera::progress::set_hook(report_progress);
+    }
     match run(&cli) {
         Ok(code) => code,
         Err(e) => {
@@ -395,6 +403,32 @@ fn main() -> ExitCode {
             ExitCode::from(e.code)
         }
     }
+}
+
+/// Writes a progress report to stderr: every change of phase, the end of a phase, and otherwise
+/// at most ten a second, so a fast loop does not flood the stream.
+fn report_progress(phase: &str, done: usize, total: usize) {
+    use std::io::Write;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static LAST: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let now = Instant::now();
+    let due = match last.as_ref() {
+        Some((previous, at)) => {
+            previous != phase
+                || done == total
+                || now.duration_since(*at) >= Duration::from_millis(100)
+        }
+        None => true,
+    };
+    if !due {
+        return;
+    }
+    *last = Some((phase.to_owned(), now));
+    let line =
+        serde_json::json!({"type": "progress", "phase": phase, "done": done, "total": total});
+    let _ = writeln!(std::io::stderr().lock(), "{line}");
 }
 
 impl Cli {

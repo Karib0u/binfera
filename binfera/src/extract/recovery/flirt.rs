@@ -868,11 +868,12 @@ pub fn enrich_static_features(
     } else {
         BTreeMap::new()
     };
+    let progress = crate::progress::Counter::start("extract", targets.len());
     let extracted = parallel::map(options.jobs, &targets, |(address, recovered_function)| {
-        (
-            Address::Absolute(**address),
-            extract_function_features(analysis, libraries, recovered_function, &risc_thunks),
-        )
+        let features =
+            extract_function_features(analysis, libraries, recovered_function, &risc_thunks);
+        progress.tick();
+        (Address::Absolute(**address), features)
     });
     features.functions.extend(extracted);
 }

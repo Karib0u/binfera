@@ -33,6 +33,8 @@ export type EngineRequest =
 
 export type EngineMessage =
   | { type: "line"; line: string }
+  /** How far the engine is through a long phase (`binfera --progress`); a total of zero has no count. */
+  | { type: "progress"; phase: string; done: number; total: number }
   | { type: "done" }
   /** `code` is binfera's exit status when it exited; 14 means the file is too large (see `TOO_LARGE`). */
   | { type: "fail"; message: string; code?: number };
@@ -62,7 +64,14 @@ self.onmessage = async (ev: MessageEvent<EngineRequest>) => {
   try {
     const mod = await createBinfera({
       print: (line: string) => post({ type: "line", line }),
-      printErr: (line: string) => { if (stderr.length < 50) stderr.push(line); },
+      printErr: (line: string) => {
+        // Progress reports share stderr with errors; they never belong in an error message.
+        if (line.startsWith('{"type":"progress"')) {
+          try { const p = JSON.parse(line); post({ type: "progress", phase: p.phase, done: p.done, total: p.total }); } catch { /* a torn line */ }
+          return;
+        }
+        if (stderr.length < 50) stderr.push(line);
+      },
       stdin: () => (read < input.length ? input[read++] : null),
       instantiateWasm: (imports, success) => {
         WebAssembly.instantiate(req.module, imports).then((instance) => success(instance, req.module));
@@ -84,7 +93,7 @@ self.onmessage = async (ev: MessageEvent<EngineRequest>) => {
         mod.FS.writeFile("/rules/" + path, text);
       }
       // No threads in the browser build: --jobs 1 is the serial reference path.
-      args = ["/sample.bin", "--json", "--jobs", "1", "--rules", "/rules"];
+      args = ["/sample.bin", "--json", "--jobs", "1", "--rules", "/rules", "--progress"];
     } else if (req.kind === "family") {
       if (!req.packs?.length) throw new Error("No family pack supplied");
       args = ["family", "match"];
@@ -112,7 +121,7 @@ self.onmessage = async (ev: MessageEvent<EngineRequest>) => {
     } else {
       // The decompiler needs about half the capability worker's memory per instruction and has no
       // rule set to hold, so it keeps going past the build's default limit (web/README.md).
-      args = ["/sample.bin", "--decompile-all", "--no-resource-retry", "--shard", `${req.shard[0]}/${req.shard[1]}`, "--max-instructions", "3500000"];
+      args = ["/sample.bin", "--decompile-all", "--no-resource-retry", "--shard", `${req.shard[0]}/${req.shard[1]}`, "--max-instructions", "3500000", "--progress"];
       if (req.shard[0] === 0) {
         args.push("--triage");
         if (req.data["triage.bxfam"]) args.push("--triage-pack", "/sigs/triage.bxfam");

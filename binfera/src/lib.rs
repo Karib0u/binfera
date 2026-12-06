@@ -27,6 +27,7 @@ pub mod image_info;
 pub mod msvc_eh;
 pub mod packing;
 pub mod parallel;
+pub mod progress;
 pub mod result_document;
 pub mod rtti;
 pub use result_document as rd;

@@ -42,7 +42,10 @@ function plan(req: EngineRequest): Plan {
 let nextRun = 1;
 
 /** Runs one native binfera invocation and calls `onLine` for each stdout line as it is printed. */
-export async function runEngine(req: EngineRequest, onLine: (line: string) => void, signal: AbortSignal): Promise<void> {
+/** A progress report from the engine (see run.ts). Desktop has none: its stderr arrives at the end. */
+export interface EngineProgress { phase: string; done: number; total: number }
+
+export async function runEngine(req: EngineRequest, onLine: (line: string) => void, signal: AbortSignal, _onProgress?: (p: EngineProgress) => void): Promise<void> {
   const abort = () => new DOMException("aborted", "AbortError");
   if (signal.aborted) throw abort();
   const { args, files, sample, stdin } = plan(req);
