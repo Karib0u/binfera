@@ -17,7 +17,7 @@ use binfera::freeze::Freeze;
 use binfera::parallel::{AnalysisOptions, Jobs};
 use binfera::rd::{ResultDocument, ARCH_AUTO, OS_AUTO};
 use binfera::render::{default, verbose, vverbose};
-use binfera::rules::{load_rule_directory, Rule};
+use binfera::rules::{load_rule_directory, load_rule_sources, Rule};
 
 #[cfg(all(feature = "decompiler", not(target_arch = "wasm32")))]
 mod decompile_serve;
@@ -484,22 +484,75 @@ fn report_progress(phase: &str, done: usize, total: usize) {
     let _ = writeln!(std::io::stderr().lock(), "{line}");
 }
 
+enum RuleSource {
+    Directory(PathBuf),
+    #[cfg(not(target_arch = "wasm32"))]
+    Embedded,
+}
+
+impl RuleSource {
+    fn label(&self) -> String {
+        match self {
+            RuleSource::Directory(dir) => canonical_path_string(dir),
+            #[cfg(not(target_arch = "wasm32"))]
+            RuleSource::Embedded => embedded_rules::label().to_owned(),
+        }
+    }
+
+    fn is_missing_default(&self, explicit: bool) -> bool {
+        match self {
+            RuleSource::Directory(dir) => !explicit && !dir.is_dir(),
+            #[cfg(not(target_arch = "wasm32"))]
+            RuleSource::Embedded => false,
+        }
+    }
+
+    fn load(&self, options: &AnalysisOptions, hint: bool) -> Result<Vec<Rule>, CliError> {
+        match self {
+            RuleSource::Directory(dir) => load_rule_directory(dir, options).map_err(|e| {
+                let suffix = if hint {
+                    "\nPoint --rules (or BINFERA_RULES_DIR) at a directory of rules, or run `binfera fetch-rules`."
+                } else {
+                    ""
+                };
+                CliError::new(
+                    E_INVALID_RULE,
+                    format!("loading rules from {}: {e}{suffix}", dir.display()),
+                )
+            }),
+            #[cfg(not(target_arch = "wasm32"))]
+            RuleSource::Embedded => {
+                let entries = embedded_rules::entries().ok_or_else(|| {
+                    CliError::new(
+                        E_INVALID_RULE,
+                        "embedded rule pack is empty or corrupt".to_owned(),
+                    )
+                })?;
+                load_rule_sources(&entries, options).map_err(|e| {
+                    CliError::new(E_INVALID_RULE, format!("loading embedded rules: {e}"))
+                })
+            }
+        }
+    }
+}
+
 impl Cli {
-    /// The rule directory to load, resolving the default when neither
+    /// The rule source to load, resolving the default when neither
     /// `--rules` nor `BINFERA_RULES_DIR` was given.
     ///
     /// `./rules` comes first: that is a source checkout with the capa-rules
     /// submodule initialised, and it is what every existing invocation means.
     /// The fallback is `rules/` beside the executable, which is how the release
     /// archive is laid out -- without it, an unpacked archive only works when
-    /// the working directory happens to be the archive's own.
-    fn rules_dir(&self) -> PathBuf {
+    /// the working directory happens to be the archive's own. Last, the rules
+    /// built into the binary are parsed directly from memory.
+    fn rule_source(&self) -> RuleSource {
         if let Some(explicit) = &self.rules {
-            return explicit.clone();
+            return RuleSource::Directory(explicit.clone());
         }
         // The variable's old name, still honoured.
         if let Some(legacy) = std::env::var_os("CAPA_RULES_DIR").filter(|v| !v.is_empty()) {
-            return PathBuf::from(legacy);
+            return RuleSource::Directory(PathBuf::from(legacy));
         }
         // An empty folder (an uninitialised submodule, say) is not a rule set: skip it.
         let has_rules = |dir: &std::path::Path| {
@@ -509,21 +562,21 @@ impl Cli {
         };
         let cwd_rules = PathBuf::from("rules");
         if has_rules(&cwd_rules) {
-            return cwd_rules;
+            return RuleSource::Directory(cwd_rules);
         }
         if let Some(beside_exe) = std::env::current_exe()
             .ok()
             .and_then(|exe| exe.parent().map(|dir| dir.join("rules")))
             .filter(|beside_exe| has_rules(beside_exe))
         {
-            return beside_exe;
+            return RuleSource::Directory(beside_exe);
         }
-        // Last, the rules built into the binary, unpacked once into the data directory.
+        // Last, the rules built into the binary, parsed directly from memory.
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(embedded) = embedded_rules::unpack() {
-            return embedded;
+        if embedded_rules::is_available() {
+            return RuleSource::Embedded;
         }
-        cwd_rules
+        RuleSource::Directory(cwd_rules)
     }
 
     /// The analysis-shaped knobs `binfera::api` reads. `os`/`arch` collapse
@@ -763,8 +816,8 @@ fn diff_analyses(
         );
         return Ok(None);
     }
-    let rules_dir = cli.rules_dir();
-    if cli.rules.is_none() && !rules_dir.is_dir() {
+    let rule_source = cli.rule_source();
+    if rule_source.is_missing_default(cli.rules.is_some()) {
         warnings.push(
             "capabilities were not compared: no rules found; pass --rules or run `binfera fetch-rules`"
                 .to_string(),
@@ -772,15 +825,10 @@ fn diff_analyses(
         return Ok(None);
     }
     let options = cli.analysis_options();
-    let rules = load_rule_directory(&rules_dir, &options).map_err(|e| {
-        CliError::new(
-            E_INVALID_RULE,
-            format!("loading rules from {}: {e}", rules_dir.display()),
-        )
-    })?;
+    let rules = rule_source.load(&options, false)?;
     let ruleset = MatchingRuleSet::new(rules)
         .map_err(|e| CliError::new(E_INVALID_RULE, format!("building the rule set: {e}")))?;
-    let rules_path = canonical_path_string(&rules_dir);
+    let rules_path = rule_source.label();
     let mut analyze = |(path, bytes): (&std::path::Path, &[u8])| {
         let input = api::Input {
             bytes,
@@ -1028,10 +1076,11 @@ fn run_analysis(cli: &Cli, timings: &mut Timings) -> Result<(), CliError> {
         return run_triage(&bytes, cli);
     }
 
+    let rule_source = cli.rule_source();
     let input = api::Input {
         bytes: &bytes,
         sample_path: canonical_path_string(input_file),
-        rules_paths: vec![canonical_path_string(&cli.rules_dir())],
+        rules_paths: vec![rule_source.label()],
         argv: Some(std::env::args().skip(1).collect()),
     };
 
@@ -1051,18 +1100,8 @@ fn run_analysis(cli: &Cli, timings: &mut Timings) -> Result<(), CliError> {
         return Ok(());
     }
 
-    let rules_dir = cli.rules_dir();
     let ruleset = timed(&mut timings.rules, || {
-        let mut rules: Vec<Rule> = load_rule_directory(&rules_dir, &options).map_err(|e| {
-            CliError::new(
-                E_INVALID_RULE,
-                format!(
-                    "loading rules from {}: {e}\nPoint --rules (or BINFERA_RULES_DIR) at a directory \
-                     of rules, or run `binfera fetch-rules`.",
-                    rules_dir.display()
-                ),
-            )
-        })?;
+        let mut rules: Vec<Rule> = rule_source.load(&options, true)?;
 
         if let Some(tag) = &cli.tag {
             rules = api::filter_rules_by_tag(rules, tag);

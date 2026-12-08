@@ -1,54 +1,75 @@
-//! The capability rules built into the binary (see `build.rs`), unpacked on first use.
+//! The capability rules built into the binary (see `build.rs`), parsed directly from memory.
 //!
-//! The rule loader reads a directory, so the pack is written once to
-//! `<data dir>/embedded-rules/<id>`, where the id is a hash of the pack: a new binary with new rules
-//! unpacks to a new folder, and the same binary reuses what it already wrote. A folder is trusted
-//! only once its `.complete` marker exists, so an interrupted unpack is redone.
-use std::path::PathBuf;
+//! Parsing straight out of the embedded byte slice avoids unpacking ~1,000 individual `.yml`
+//! files to disk, eliminates the directory-rename race with Windows Defender/Search Indexer,
+//! avoids `MAX_PATH` issues on deep user profiles, and saves ~1,000 NTFS file opens per run.
 
 static PACK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/rules.pack"));
 
-/// The folder holding the embedded rules, or `None` when the binary has none or they cannot be written.
-pub fn unpack() -> Option<PathBuf> {
-    if PACK.is_empty() {
-        return None;
-    }
-    let id = &binfera_project::hash_bytes(PACK)[..16];
-    let dir = binfera_project::data_dir().join("embedded-rules").join(id);
-    if dir.join(".complete").is_file() {
-        return Some(dir);
-    }
-    // Written beside the target and renamed into place, so two processes unpacking at once are safe.
-    let staging = dir.with_extension(format!("tmp{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&staging);
-    let written = write_all(&staging).is_some();
-    if written && std::fs::rename(&staging, &dir).is_ok() {
-        return Some(dir);
-    }
-    let _ = std::fs::remove_dir_all(&staging);
-    // Another process may have finished first.
-    dir.join(".complete").is_file().then_some(dir)
+/// Whether the binary embeds a non-empty rule pack.
+pub fn is_available() -> bool {
+    !PACK.is_empty()
 }
 
-fn write_all(root: &std::path::Path) -> Option<()> {
+/// Label recorded in `meta.analysis.rules` when rules come from the embedded pack.
+pub fn label() -> &'static str {
+    "embedded"
+}
+
+/// Decode the embedded pack into `(relative_path, yaml_bytes)` slices without allocating copies.
+pub fn entries() -> Option<Vec<(&'static str, &'static [u8])>> {
+    decode(PACK)
+}
+
+fn decode(pack: &[u8]) -> Option<Vec<(&str, &[u8])>> {
+    if pack.is_empty() {
+        return None;
+    }
     // `[u32 length][bytes]` at `at`, advancing past it.
-    fn chunk(at: &mut usize) -> Option<&'static [u8]> {
-        let len = u32::from_le_bytes(PACK.get(*at..*at + 4)?.try_into().ok()?) as usize;
-        let data = PACK.get(*at + 4..*at + 4 + len)?;
+    fn chunk<'a>(pack: &'a [u8], at: &mut usize) -> Option<&'a [u8]> {
+        let len = u32::from_le_bytes(pack.get(*at..*at + 4)?.try_into().ok()?) as usize;
+        let data = pack.get(*at + 4..*at + 4 + len)?;
         *at += 4 + len;
         Some(data)
     }
     let mut at = 0;
-    while at < PACK.len() {
-        let name = std::str::from_utf8(chunk(&mut at)?).ok()?;
-        let data = chunk(&mut at)?;
-        // The pack is our own build output, but never write outside the folder.
-        if name.split('/').any(|part| part.is_empty() || part == "..") {
-            return None;
+    let mut out = Vec::new();
+    while at < pack.len() {
+        let name = std::str::from_utf8(chunk(pack, &mut at)?).ok()?;
+        let data = chunk(pack, &mut at)?;
+        // Match `collect_rule_file_paths`: only `.yml` rule files.
+        if name.ends_with(".yml") {
+            out.push((name, data));
         }
-        let path = root.join(name);
-        std::fs::create_dir_all(path.parent()?).ok()?;
-        std::fs::write(path, data).ok()?;
     }
-    std::fs::write(root.join(".complete"), b"").ok()
+    (!out.is_empty()).then_some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_packed_entries_in_memory() {
+        let mut pack = Vec::new();
+        for (name, data) in [
+            ("b/second.yml", b"rule: second\n".as_slice()),
+            ("a/first.yml", b"rule: first\n".as_slice()),
+            ("skip/note.yaml", b"ignored\n".as_slice()),
+        ] {
+            pack.extend((name.len() as u32).to_le_bytes());
+            pack.extend(name.as_bytes());
+            pack.extend((data.len() as u32).to_le_bytes());
+            pack.extend(data);
+        }
+        let parsed = decode(&pack).unwrap();
+        assert_eq!(
+            parsed,
+            vec![
+                ("b/second.yml", b"rule: second\n".as_slice()),
+                ("a/first.yml", b"rule: first\n".as_slice()),
+            ]
+        );
+        assert!(decode(b"").is_none());
+    }
 }
