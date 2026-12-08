@@ -291,9 +291,10 @@ pub fn retain_sample(dir: &Path, bytes: &[u8]) -> Result<(String, PathBuf), Erro
         if exists {
             // An existing file failed its hash check: overwrite the corrupt copy.
             #[cfg(windows)]
-            let target = parent
-                .canonicalize()?
-                .join(path.file_name().ok_or(io::ErrorKind::InvalidInput)?);
+            let target = parent.canonicalize()?.join(
+                path.file_name()
+                    .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?,
+            );
             #[cfg(not(windows))]
             let target = &path;
             file.persist(target).map_err(|e| e.error)?;
