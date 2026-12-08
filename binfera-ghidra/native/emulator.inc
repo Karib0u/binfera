@@ -482,7 +482,7 @@ protected:
 public:
   Insn *current = nullptr;
   uint64_t steps = 0;
-  std::chrono::steady_clock::time_point deadline;
+  Deadline deadline;
   std::set<std::string> approximated;
   BinferaEmulator(const ImageSleigh &t, MemoryState *state, EmuRam &r)
     : EmulateMemory(state), trans(t), ram(r), code(t.getDefaultCodeSpace()) {
@@ -509,7 +509,7 @@ public:
     flowed = false;
     uint64_t operations = 0;
     while (!flowed && op_index < insn.ops.size()) {
-      if ((operations++ & 1023) == 0 && std::chrono::steady_clock::now() >= deadline)
+      if ((operations++ & 1023) == 0 && deadline.reached())
         throw EmuLimit{"timeout"};
       if (operations > 1000000) throw EmuLimit{"work_limit"};
       currentOp = insn.ops[op_index];
