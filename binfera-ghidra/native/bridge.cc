@@ -23,6 +23,52 @@
 #include <vector>
 #include <zlib.h>
 
+// A deadline that hot loops poll. steady_clock reads the hardware timer, which costs nanoseconds
+// on bare metal but traps into the hypervisor on guests whose timer it cannot read directly:
+// QueryPerformanceCounter took 8.6 us per call on a KVM Windows 11 guest, where these polls were
+// over half of a 7 s decompile, and Linux guests on an hpet or acpi_pm clocksource have the same
+// cost. Where a coarse clock reads only memory the kernel shares with the process (GetTickCount64,
+// CLOCK_MONOTONIC_COARSE), it gates the precise clock: that is read only in the last ticks before
+// the deadline, so a deadline fires exactly when it did before.
+#if defined(_WIN32)
+extern "C" __declspec(dllimport) unsigned long long __stdcall GetTickCount64(void);
+#define BINFERA_COARSE_CLOCK 1
+/// Milliseconds, advancing every 10-16 ms.
+static uint64_t coarse_ms() { return GetTickCount64(); }
+#elif defined(__linux__) && !defined(__EMSCRIPTEN__)
+#include <time.h>
+#define BINFERA_COARSE_CLOCK 1
+/// Milliseconds, advancing every jiffy (1-10 ms).
+static uint64_t coarse_ms() {
+  timespec now;
+  clock_gettime(CLOCK_MONOTONIC_COARSE, &now);
+  return uint64_t(now.tv_sec) * 1000 + uint64_t(now.tv_nsec) / 1000000;
+}
+#endif
+struct Deadline {
+  std::chrono::steady_clock::time_point at;
+#ifdef BINFERA_COARSE_CLOCK
+  /// coarse_ms() value from which the precise clock is read.
+  uint64_t precise_from = 0;
+#endif
+  static Deadline in(std::chrono::milliseconds span) {
+    Deadline deadline{std::chrono::steady_clock::now() + span};
+#ifdef BINFERA_COARSE_CLOCK
+    // Two of the slowest ticks: the coarse clock may lag by one at the start and one at the end.
+    constexpr long long slack_ms = 32;
+    deadline.precise_from = coarse_ms() + uint64_t(span.count() > slack_ms ? span.count() - slack_ms : 0);
+#endif
+    return deadline;
+  }
+  static const Deadline &earlier(const Deadline &a, const Deadline &b) { return b.at < a.at ? b : a; }
+  bool reached() const {
+#ifdef BINFERA_COARSE_CLOCK
+    if (coarse_ms() < precise_from) return false;
+#endif
+    return std::chrono::steady_clock::now() >= at;
+  }
+};
+
 using namespace ghidra;
 namespace {
 std::mutex engine_mutex;
@@ -32,7 +78,7 @@ struct Budget {
   /// A checkpoint ran out of budget. The exception it threw can be swallowed by the engine.
   bool exhausted = false;
   uint64_t remaining = 0;
-  std::chrono::steady_clock::time_point deadline;
+  Deadline deadline;
   const char *reason = "";
   uint32_t clock_checks = 0;
 };
@@ -52,12 +98,12 @@ struct BudgetGuard {
   uint64_t *shared_work;
   bool enabled;
   // Retries keep the remaining work between phases. The deadline also spans those phases.
-  BudgetGuard(uint32_t ms, uint32_t work, std::chrono::steady_clock::time_point overall,
+  BudgetGuard(uint32_t ms, uint32_t work, const Deadline &overall,
               uint64_t *shared_work, bool enabled)
       : shared_work(shared_work), enabled(enabled) {
     if (!enabled) return;
-    const auto phase = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
-    budget = {true, false, shared_work ? *shared_work : work, std::min(phase, overall), ""};
+    const auto phase = Deadline::in(std::chrono::milliseconds(ms));
+    budget = {true, false, shared_work ? *shared_work : work, Deadline::earlier(phase, overall), ""};
   }
   BudgetGuard(BudgetGuard &&other) noexcept : shared_work(other.shared_work), enabled(other.enabled) {
     other.enabled = false;
@@ -1476,7 +1522,7 @@ void binfera_check() {
   charge(1);
   // Reading the clock crosses into the host runtime on WebAssembly. Keep exact
   // work accounting, but poll elapsed time on the first and every 64th checkpoint.
-  if ((budget.clock_checks++ & 63u) == 0 && std::chrono::steady_clock::now() >= budget.deadline) {
+  if ((budget.clock_checks++ & 63u) == 0 && budget.deadline.reached()) {
     budget.exhausted = true;
     budget.reason = "native decompilation deadline exceeded";
     throw BudgetExceeded(budget.reason);
@@ -4555,8 +4601,8 @@ NativeOutput Session::decompile(uint64_t address, uint32_t timeout_ms, uint32_t 
     }
     // Ordinary requests give optional analysis its own phase budget. Retries
     // spend one budget on the selected function, including instruction truncation and printing.
-    const auto overall = std::chrono::steady_clock::now() +
-        std::chrono::milliseconds(uint64_t(timeout_ms) * (resource_retry ? 1 : 2));
+    const auto overall = Deadline::in(
+        std::chrono::milliseconds(uint64_t(timeout_ms) * (resource_retry ? 1 : 2)));
     uint64_t remaining_work = max_work;
     const auto phaseBudget = [&](uint32_t work = 0, bool enabled = true) {
       return BudgetGuard(timeout_ms, work ? work : max_work, overall,
@@ -5155,7 +5201,7 @@ binfera::EmuStop Session::emu_run(uint64_t pc, uint64_t max_steps, uint32_t time
     auto &machine = emu.machine;
     machine.jump(pc);
     const uint64_t start_steps = machine.steps;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    const auto deadline = Deadline::in(std::chrono::milliseconds(timeout_ms));
     machine.deadline = deadline;
     binfera::EmuStop stop;
     auto finish = [&](const char *kind, std::string detail) {
@@ -5172,7 +5218,7 @@ binfera::EmuStop Session::emu_run(uint64_t pc, uint64_t max_steps, uint32_t time
       if (!first && breakpoints.count(at)) return finish("breakpoint", "");
       first = false;
       if (machine.steps - start_steps >= max_steps) return finish("step_limit", "");
-      if (((machine.steps - start_steps) & 1023) == 0 && std::chrono::steady_clock::now() >= deadline)
+      if (((machine.steps - start_steps) & 1023) == 0 && deadline.reached())
         return finish("timeout", "");
       if (!image.executable(at)) return finish("fetch", emu.ram.mapped(at, 1) ? "non-executable memory" : "unmapped memory");
       try {
