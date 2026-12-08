@@ -530,8 +530,6 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    # Windows (MSVC) is new: it reports without blocking until its first runs are green.
-    continue-on-error: ${{ matrix.os == 'windows-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -559,6 +557,23 @@ jobs:
           -p binfera -p binfera-ghidra -p binfera-cli
           --features binfera/decompiler,binfera-ghidra/native,binfera-cli/decompiler
           --lib --tests
+      # Verify the standalone Windows release binary links the MSVC CRT statically (no
+      # VCRUNTIME140 / MSVCP140 DLL dependency on clean Windows VMs).
+      - name: Verify Windows static CRT release binary
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static -C link-arg=/STACK:16777216"
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p binfera-cli --features decompiler --target x86_64-pc-windows-msvc
+          bin="target/x86_64-pc-windows-msvc/release/binfera.exe"
+          "$bin" --version
+          if "$bin" --image-info "$bin" | grep -iqE 'vcruntime140|msvcp140'; then
+            echo "error: Windows static-CRT binary still imports VC++ Redistributable DLLs" >&2
+            exit 1
+          fi
+          echo "ok: Windows release binary has no VC++ Redistributable DLL imports"
       # Output quality on seven small PE files: untyped imports, calls the decompiler could not
       # name, constants at enum parameters. A count above scripts/bench/quality-baseline.json
       # fails; after a change that lowers one, regenerate the baseline (scripts/corpus-quality.txt).

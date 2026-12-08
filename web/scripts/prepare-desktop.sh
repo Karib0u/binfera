@@ -16,6 +16,17 @@ case "$triple" in *windows*) ext=".exe";; esac
 # The native decompiler builds on Linux, macOS and Windows (MSVC), each on a host of its own kind.
 features="--features decompiler"
 
+# Link the MSVC CRT statically on Windows so the bundled sidecar runs on clean Windows machines
+# without requiring the Visual C++ Redistributable, while keeping a 16 MiB main-thread stack.
+case "$triple" in
+  x86_64-pc-windows-msvc)
+    export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static -C link-arg=/STACK:16777216"
+    ;;
+  aarch64-pc-windows-msvc)
+    export CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static -C link-arg=/STACK:16777216"
+    ;;
+esac
+
 if [ -n "$target" ]; then
   cargo build --release --locked -p binfera-cli $features --target "$target"
   built="target/$target/release/binfera$ext"
