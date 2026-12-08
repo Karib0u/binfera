@@ -3,6 +3,7 @@ use super::{decompile_error, write_batch_event, Cli, CliError, E_CORRUPT_FILE};
 use binfera::decompiler::{decompile_all_or_prepare_workers, BatchOptions};
 use binfera::parallel::Jobs;
 use clap::ValueEnum;
+use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{BufRead, BufReader, Write};
@@ -24,12 +25,55 @@ fn emit(out: &mut impl Write, event: &Value) -> Result<(), CliError> {
     serde_json::to_writer(&mut *out, event).map_err(error)?;
     writeln!(out).and_then(|()| out.flush()).map_err(error)
 }
+fn emit_raw(out: &mut impl Write, line: &str) -> Result<(), CliError> {
+    out.write_all(line.as_bytes()).map_err(error)?;
+    writeln!(out).and_then(|()| out.flush()).map_err(error)
+}
+
+/// Lightweight envelope parsed from each worker JSONL record without building a DOM for large
+/// `function` payloads (`asm`, `cfg`, `lines`, `text`).
+#[derive(Deserialize)]
+struct RecordHeader {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    address: Option<u64>,
+    #[serde(default)]
+    retry_pending: bool,
+    #[serde(default)]
+    text: Option<StringPresent>,
+    #[serde(default)]
+    error: Option<serde::de::IgnoredAny>,
+}
+
+/// Matches any JSON string without allocating it; rejects non-string values.
+struct StringPresent;
+impl<'de> Deserialize<'de> for StringPresent {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = StringPresent;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a string")
+            }
+            fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(StringPresent)
+            }
+        }
+        deserializer.deserialize_str(Visitor)
+    }
+}
+
+struct WorkerMessage {
+    header: RecordHeader,
+    raw: String,
+}
 
 /// Run at most `jobs` processes, starting the next task as soon as a slot is free.
 fn run_stage(
     commands: Vec<Command>,
     jobs: usize,
-    mut on_event: impl FnMut(Value) -> Result<(), CliError>,
+    mut on_event: impl FnMut(WorkerMessage) -> Result<(), CliError>,
 ) -> Result<(), CliError> {
     let mut pending: VecDeque<_> = commands.into_iter().collect();
     let mut workers = Workers(Vec::new());
@@ -61,9 +105,11 @@ fn run_stage(
                 .cloned()
                 .ok_or_else(|| error("worker channel closed before dispatch"))?;
             readers.push(std::thread::spawn(move || {
-                for line in BufReader::new(stdout).lines() {
-                    let record = line.map_err(|e| e.to_string()).and_then(|line| {
-                        serde_json::from_str::<Value>(&line).map_err(|e| e.to_string())
+                for line in BufReader::with_capacity(64 * 1024, stdout).lines() {
+                    let record = line.map_err(|e| e.to_string()).and_then(|raw| {
+                        serde_json::from_str::<RecordHeader>(&raw)
+                            .map(|header| WorkerMessage { header, raw })
+                            .map_err(|e| e.to_string())
                     });
                     let failed = record.is_err();
                     if sender.send((id, Some(record))).is_err() || failed {
@@ -81,11 +127,11 @@ fn run_stage(
         }
         let (id, record) = receiver.recv().map_err(error)?;
         if let Some(record) = record {
-            let event = record.map_err(error)?;
-            if event["type"] == "done" {
+            let message = record.map_err(error)?;
+            if message.header.kind == "done" {
                 done.insert(id);
             }
-            on_event(event)?;
+            on_event(message)?;
         } else {
             let status = workers.0[id].wait().map_err(error)?;
             if !status.success() || !done.contains(&id) {
@@ -134,8 +180,17 @@ pub(super) fn run(
         return Ok(());
     };
     let jobs = jobs.min(function_count);
-    let input = directory.path().join("input.bin");
-    std::fs::write(&input, bytes).map_err(error)?;
+    // Reuse the original file on disk when available so we do not write a duplicate copy of a
+    // raw malware sample into %TEMP% (which triggers AV/Defender scans and quarantine on Windows).
+    // Each worker verifies the input's SHA-256 against the recovery snapshot before using it.
+    let input = match cli.input_file.as_deref() {
+        Some(path) if path.is_file() => path.to_path_buf(),
+        _ => {
+            let copy = directory.path().join("input.bin");
+            std::fs::write(&copy, bytes).map_err(error)?;
+            copy
+        }
+    };
     let executable = std::env::current_exe().map_err(error)?;
     if cli.timing {
         eprintln!(
@@ -181,11 +236,12 @@ pub(super) fn run(
     let mut start: Option<Value> = None;
     let mut warnings = BTreeSet::new();
     let mut seen = BTreeSet::new();
-    let mut failed = BTreeMap::new();
+    let mut failed: BTreeMap<u64, String> = BTreeMap::new();
     let mut deferred = BTreeSet::new();
-    run_stage(shards, jobs, |mut event| {
-        match event["type"].as_str() {
-            Some("start") => {
+    run_stage(shards, jobs, |message| {
+        match message.header.kind.as_str() {
+            "start" => {
+                let mut event: Value = serde_json::from_str(&message.raw).map_err(error)?;
                 if let Some(previous) = &start {
                     if event["functions"] != previous["functions"] {
                         return Err(error("worker function inventories disagree"));
@@ -202,29 +258,31 @@ pub(super) fn run(
                     start = Some(event);
                 }
             }
-            Some("function") => {
-                let address = event["address"]
-                    .as_u64()
+            "function" => {
+                let address = message
+                    .header
+                    .address
                     .ok_or_else(|| error("worker function has no address"))?;
                 if seen.contains(&address) {
                     return Ok(());
                 }
-                if event["retry_pending"] == true {
+                if message.header.retry_pending {
                     // Different shards can discover the same supporting callee.
                     if deferred.insert(address) {
-                        emit(out, &event)?;
+                        emit_raw(out, &message.raw)?;
                     }
-                } else if event["text"].as_str().is_some() && event["error"].is_null() {
+                } else if message.header.text.is_some() && message.header.error.is_none() {
                     deferred.remove(&address);
                     failed.remove(&address);
                     seen.insert(address);
-                    emit(out, &event)?;
+                    emit_raw(out, &message.raw)?;
                 } else {
-                    failed.insert(address, event);
+                    failed.insert(address, message.raw);
                 }
             }
-            Some("settled") => {}
-            Some("done") => {
+            "settled" => {}
+            "done" => {
+                let event: Value = serde_json::from_str(&message.raw).map_err(error)?;
                 if let Some(items) = event["warnings"].as_array() {
                     warnings.extend(items.iter().filter_map(Value::as_str).map(str::to_owned));
                 }
@@ -236,9 +294,9 @@ pub(super) fn run(
     if start.is_none() {
         return Err(error("decompiler workers emitted no inventory"));
     }
-    for (address, event) in failed {
+    for (address, raw) in failed {
         if !deferred.contains(&address) {
-            emit(out, &event)?;
+            emit_raw(out, &raw)?;
         }
     }
     emit(out, &serde_json::json!({"type":"settled"}))?;
@@ -252,21 +310,23 @@ pub(super) fn run(
                 .arg("--decompile-retry")
                 .arg(format!("0x{address:x}"));
         }
-        run_stage(retries, jobs, |event| {
-            match event["type"].as_str() {
-                Some("start" | "settled") => {}
-                Some("function") => {
-                    let address = event["address"]
-                        .as_u64()
+        run_stage(retries, jobs, |message| {
+            match message.header.kind.as_str() {
+                "start" | "settled" => {}
+                "function" => {
+                    let address = message
+                        .header
+                        .address
                         .ok_or_else(|| error("worker function has no address"))?;
                     if !seen.contains(&address) {
-                        if event["retry_pending"] != true {
+                        if !message.header.retry_pending {
                             seen.insert(address);
                         }
-                        emit(out, &event)?;
+                        emit_raw(out, &message.raw)?;
                     }
                 }
-                Some("done") => {
+                "done" => {
+                    let event: Value = serde_json::from_str(&message.raw).map_err(error)?;
                     if let Some(items) = event["warnings"].as_array() {
                         warnings.extend(items.iter().filter_map(Value::as_str).map(str::to_owned));
                     }
@@ -281,4 +341,36 @@ pub(super) fn run(
         &serde_json::json!({"type":"done", "warnings":warnings}),
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RecordHeader;
+
+    #[test]
+    fn record_header_parses_function_states_and_ignores_large_payloads() {
+        let ok: RecordHeader = serde_json::from_str(
+            r#"{"type":"function","address":4096,"text":"void f() {}","asm":[[4096,"ret",""]],"cfg":{"blocks":[]}}"#,
+        )
+        .unwrap();
+        assert_eq!(ok.kind, "function");
+        assert_eq!(ok.address, Some(4096));
+        assert!(!ok.retry_pending);
+        assert!(ok.text.is_some());
+        assert!(ok.error.is_none());
+
+        let failed: RecordHeader = serde_json::from_str(
+            r#"{"type":"function","address":8192,"text":null,"error":"limit exceeded"}"#,
+        )
+        .unwrap();
+        assert!(failed.text.is_none());
+        assert!(failed.error.is_some());
+
+        let deferred: RecordHeader = serde_json::from_str(
+            r#"{"type":"function","address":12288,"retry_pending":true,"error":null}"#,
+        )
+        .unwrap();
+        assert!(deferred.retry_pending);
+        assert!(deferred.error.is_none());
+    }
 }

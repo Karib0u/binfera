@@ -181,9 +181,10 @@ impl FamilyAnalysis {
                 return Err(error);
             }
         }
-        let report: MatchReport =
-            serde_json::from_reader(File::open(&file).map_err(|e| e.to_string())?)
-                .map_err(|e| e.to_string())?;
+        let report: MatchReport = serde_json::from_reader(std::io::BufReader::new(
+            File::open(&file).map_err(|e| e.to_string())?,
+        ))
+        .map_err(|e| e.to_string())?;
         binfera_project::touch_cache_file(&file);
         let origin = Arc::new(CodeOrigin::new(report, self.packs.len() > 1));
         self.reports.insert(sha.into(), Arc::clone(&origin));

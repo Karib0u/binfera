@@ -222,11 +222,18 @@ fn decompile_all_impl(
         }
     }
     // The listed analysis can be the compatibility one, which keeps few of the native seeds.
-    let (mut session, analysis, rejected, native_seeds, triage) = match recovery {
+    let (mut session, analysis, rejected, native_seeds, triage, packed) = match recovery {
         #[cfg(not(target_arch = "wasm32"))]
         Recovery::Cached(path) => {
-            let (session, analysis, rejected, triage) = cache::open(bytes, options, path)?;
-            (session, analysis, rejected, None, triage)
+            let cached = cache::open(bytes, options, path)?;
+            (
+                cached.session,
+                cached.analysis,
+                cached.rejected,
+                None,
+                cached.triage,
+                cached.packed,
+            )
         }
         _ => {
             let started = std::time::Instant::now();
@@ -250,7 +257,8 @@ fn decompile_all_impl(
             let mut session = facts.open_timed(&native, started)?;
             let native_seeds = options.evidence.then(|| native.seeds.clone());
             let (analysis, rejected) = selection::select_analysis(bytes, native, &mut session);
-            (session, analysis, rejected, native_seeds, triage)
+            let packed = crate::packing::detect(&analysis.image, bytes);
+            (session, analysis, rejected, native_seeds, triage, packed)
         }
     };
     session.set_limits(options.limits)?;
@@ -307,7 +315,7 @@ fn decompile_all_impl(
         resolved_api_hashes: session.resolved_api_hashes().to_vec(),
         arch: Some(arch_name.into()),
         warnings: session.warnings().to_vec(),
-        packed: crate::packing::detect(&analysis.image, bytes),
+        packed,
         evidence: options.evidence.then(|| {
             Box::new(StartEvidence::collect(
                 bytes,
@@ -370,7 +378,7 @@ fn decompile_all_impl(
             drop(session);
             session = match recovery {
                 #[cfg(not(target_arch = "wasm32"))]
-                Recovery::Cached(path) => cache::open(bytes, options, path)?.0,
+                Recovery::Cached(path) => cache::open(bytes, options, path)?.session,
                 _ => options.open(bytes)?.0,
             };
             rebuild_time += began.elapsed();
