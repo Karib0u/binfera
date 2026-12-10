@@ -124,24 +124,50 @@ impl Rule {
 pub use graph::{index_rules_by_namespace, RuleSet};
 
 /// mirrors `capa.rules.collect_rule_file_paths`'s directory walk: every
-/// `.yml` file under `dir`, recursively, skipping anything under a `.git`
-/// path segment (also incidentally skips a checked-out capa-rules repo's own
-/// `.github/` CI config, which isn't rule content).
+/// `.yml` file under `dir`, recursively, skipping `.git` / `.github` entries
+/// inside the rules tree (checking the entry's own name rather than ancestor
+/// directories, so a checkout under e.g. `.github-runner/` is not skipped).
 pub fn collect_rule_file_paths(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
-        let path = entry.path();
-        if path.to_string_lossy().contains(".git") {
+        let name = entry.file_name();
+        if name.to_string_lossy().contains(".git") {
             continue;
         }
-        if path.is_dir() {
+        let path = entry.path();
+        // Use the directory entry's cached file type to avoid an extra stat/GetFileAttributesW
+        // per file on Windows and Linux; only fall back to stat for symlinks or unknown types.
+        let is_dir = match entry.file_type() {
+            Ok(ft) if ft.is_dir() => true,
+            Ok(ft) if ft.is_file() => false,
+            _ => path.is_dir(),
+        };
+        if is_dir {
             collect_rule_file_paths(&path, out);
         } else if path.extension().and_then(|e| e.to_str()) == Some("yml") {
             out.push(path);
         }
     }
+}
+
+/// Parse in-memory `(label, yaml_bytes)` rule sources in sorted label order.
+///
+/// Mirrors [`load_rule_directory`]: `options.jobs` parallelises the per-rule
+/// parse while keeping the output order and lowest-indexed error deterministic.
+pub fn load_rule_sources(
+    sources: &[(&str, &[u8])],
+    options: &crate::parallel::AnalysisOptions,
+) -> Result<Vec<Rule>, RuleError> {
+    let mut ordered: Vec<(&str, &[u8])> = sources.to_vec();
+    ordered.sort_by_key(|(name, _)| *name);
+
+    crate::parallel::try_map(options.jobs, &ordered, |(name, bytes)| {
+        let text = std::str::from_utf8(bytes)
+            .map_err(|e| RuleError::invalid(format!("{name}: not valid utf-8: {e}")))?;
+        Rule::from_yaml(text).map_err(|e| e.with_path((*name).to_owned()))
+    })
 }
 
 /// parse every rule under `dir` (see `collect_rule_file_paths`). Returns the
@@ -172,4 +198,61 @@ pub fn load_rule_directory(
     paths.sort();
 
     crate::parallel::try_map(options.jobs, &paths, |path| Rule::from_yaml_file(path))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collect_rule_file_paths_ignores_dot_git_inside_tree_but_not_ancestors() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("my.github-checkout").join("rules");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::create_dir_all(root.join(".github")).unwrap();
+        let kept = root.join("sub").join("a.yml");
+        std::fs::write(&kept, "rule: {}\n").unwrap();
+        std::fs::write(root.join(".git").join("ignored.yml"), "rule: {}\n").unwrap();
+        std::fs::write(root.join(".github").join("ci.yml"), "rule: {}\n").unwrap();
+
+        let mut paths = Vec::new();
+        collect_rule_file_paths(&root, &mut paths);
+        assert_eq!(paths, vec![kept]);
+    }
+
+    #[test]
+    fn load_rule_sources_matches_load_rule_directory_order() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rules/anti-analysis");
+        if !dir.is_dir() {
+            return;
+        }
+        let mut paths = Vec::new();
+        collect_rule_file_paths(&dir, &mut paths);
+        paths.sort();
+        let sample: Vec<(String, Vec<u8>)> = paths
+            .iter()
+            .take(8)
+            .map(|p| {
+                let rel = p.strip_prefix(&dir).unwrap().to_string_lossy().into_owned();
+                (rel, std::fs::read(p).unwrap())
+            })
+            .collect();
+        // Reverse input order to verify `load_rule_sources` sorts deterministically.
+        let reversed: Vec<(&str, &[u8])> = sample
+            .iter()
+            .rev()
+            .map(|(n, b)| (n.as_str(), b.as_slice()))
+            .collect();
+        let loaded = load_rule_sources(&reversed, &crate::parallel::AnalysisOptions::SERIAL)
+            .expect("in-memory rules parse");
+        let names: Vec<&str> = loaded.iter().map(|r| r.name.as_str()).collect();
+        let from_files: Vec<String> = paths
+            .iter()
+            .take(8)
+            .map(|p| Rule::from_yaml_file(p).unwrap().name)
+            .collect();
+        assert_eq!(names, from_files);
+    }
 }
