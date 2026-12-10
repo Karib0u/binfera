@@ -464,6 +464,13 @@ fn report_progress(phase: &str, done: usize, total: usize) {
     use std::io::Write;
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
+    // Avoid acquiring the global mutex and reading the hardware clock on every function across
+    // parallel worker threads (slow on VMs with trapped clocks). Phase starts (done == 0) and
+    // completions (done == total) always pass; intermediate ticks stride up to 64 on large batches.
+    let stride = (total / 128).clamp(1, 64);
+    if done != 0 && done != total && !done.is_multiple_of(stride) {
+        return;
+    }
     static LAST: Mutex<Option<(String, Instant)>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let now = Instant::now();
@@ -1546,7 +1553,8 @@ fn run_decompile_all(bytes: &[u8], cli: &Cli) -> Result<(), CliError> {
         let available = Jobs::available();
         cli.jobs.unwrap_or(available).min(available)
     };
-    let mut out = std::io::stdout().lock();
+    let stdout = std::io::stdout();
+    let mut out = std::io::BufWriter::with_capacity(64 * 1024, stdout.lock());
     #[cfg(not(target_arch = "wasm32"))]
     if cli.decompile_cache.is_none() && cli.decompile_retry.is_empty() && !cli.start_evidence {
         if cli.shard.is_some() && cli.jobs.is_some_and(|jobs| jobs.get() > 1) {

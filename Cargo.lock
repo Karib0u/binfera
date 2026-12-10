@@ -133,6 +133,7 @@ dependencies = [
  "binfera-mcp",
  "binfera-project",
  "clap",
+ "serde",
  "serde_json",
  "serde_norway",
  "tempfile",

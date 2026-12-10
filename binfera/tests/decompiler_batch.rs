@@ -186,8 +186,8 @@ fn recovery_snapshot_preserves_native_outputs_and_diagnostics() -> anyhow::Resul
         assert!(error.to_string().contains("hash mismatch"));
 
         let mut snapshot = std::fs::read(&cache)?;
-        assert_eq!(&snapshot[..8], b"BNVR0004");
-        snapshot[7] = b'3';
+        assert_eq!(&snapshot[..8], b"BNVR0005");
+        snapshot[7] = b'4';
         std::fs::write(&cache, snapshot)?;
         let error = decompile_all_cached(bytes, &options, &cache, |_| {
             panic!("old snapshot version emitted output")

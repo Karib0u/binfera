@@ -9,7 +9,7 @@ use super::{
 const E_QUERY: u8 = 2;
 use binfera::decompiler::{BatchEvent, DecompileError, OnDemandDecompiler, QUERY_SCHEMA};
 use serde_json::{json, Value};
-use std::io::{BufRead, Write};
+use std::io::{BufRead, BufWriter, Write};
 
 /// Operations a request may name. `decompile` is the default when `op` is absent.
 pub(super) const OPS: [&str; 7] = [
@@ -24,7 +24,8 @@ pub(super) const OPS: [&str; 7] = [
 
 pub(super) fn run(bytes: &[u8], cli: &Cli) -> Result<(), CliError> {
     let mut session = open(bytes, cli)?;
-    let mut out = std::io::stdout().lock();
+    let stdout = std::io::stdout();
+    let mut out = BufWriter::with_capacity(64 * 1024, stdout.lock());
     write_line(&mut out, &ready(&session)).map_err(decompile_error)?;
     for line in std::io::stdin().lock().lines() {
         let line = line.map_err(|e| decompile_error(DecompileError::Request(e.to_string())))?;
@@ -42,7 +43,8 @@ pub(super) fn run_once(
     address: Option<u64>,
 ) -> Result<(), CliError> {
     let mut session = open(bytes, cli)?;
-    let mut out = std::io::stdout().lock();
+    let stdout = std::io::stdout();
+    let mut out = BufWriter::with_capacity(64 * 1024, stdout.lock());
     let mut request = json!({ "op": op });
     if let Some(address) = address {
         request["address"] = json!(address);
