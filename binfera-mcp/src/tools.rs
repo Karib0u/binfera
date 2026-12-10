@@ -1248,39 +1248,64 @@ impl Tools {
 }
 
 /// Longest call chain below each function; cycles are cut where they close.
+/// Iterative so deep call chains in large or obfuscated binaries never overflow a small stack.
 fn call_depths(index: &crate::engine::Index) -> HashMap<u64, usize> {
-    fn visit(
-        index: &crate::engine::Index,
-        a: u64,
-        memo: &mut HashMap<u64, usize>,
-        stack: &mut HashSet<u64>,
-    ) -> usize {
-        if let Some(d) = memo.get(&a) {
-            return *d;
-        }
-        if !stack.insert(a) {
-            return 0;
-        }
-        let depth = index
-            .get(a)
-            .map(|f| {
-                f.calls
-                    .iter()
-                    .filter(|c| index.get(**c).is_some())
-                    .map(|c| 1 + visit(index, *c, memo, stack))
-                    .max()
-                    .unwrap_or(0)
-            })
-            .unwrap_or(0);
-        stack.remove(&a);
-        memo.insert(a, depth);
-        depth
+    struct Frame {
+        addr: u64,
+        next: usize,
+        best: usize,
     }
-    let mut memo = HashMap::new();
-    // Iterative driver; recursion depth is bounded by the longest chain, which is small in practice.
+    let mut memo: HashMap<u64, usize> = HashMap::with_capacity(index.functions.len());
+    let mut on_stack: HashSet<u64> = HashSet::new();
+    let mut frames: Vec<Frame> = Vec::new();
     for f in &index.functions {
-        let mut stack = HashSet::new();
-        visit(index, f.address, &mut memo, &mut stack);
+        if memo.contains_key(&f.address) {
+            continue;
+        }
+        on_stack.insert(f.address);
+        frames.push(Frame {
+            addr: f.address,
+            next: 0,
+            best: 0,
+        });
+        while let Some(frame) = frames.last_mut() {
+            let calls = index
+                .get(frame.addr)
+                .map(|entry| entry.calls.as_slice())
+                .unwrap_or(&[]);
+            let mut descended = false;
+            while frame.next < calls.len() {
+                let callee = calls[frame.next];
+                frame.next += 1;
+                if index.get(callee).is_none() {
+                    continue;
+                }
+                if let Some(&depth) = memo.get(&callee) {
+                    frame.best = frame.best.max(1 + depth);
+                } else if on_stack.contains(&callee) {
+                    frame.best = frame.best.max(1);
+                } else {
+                    on_stack.insert(callee);
+                    frames.push(Frame {
+                        addr: callee,
+                        next: 0,
+                        best: 0,
+                    });
+                    descended = true;
+                    break;
+                }
+            }
+            if !descended {
+                let Some(done) = frames.pop() else {
+                    break;
+                };
+                on_stack.remove(&done.addr);
+                memo.insert(done.addr, done.best);
+                if let Some(parent) = frames.last_mut() {
+                    parent.best = parent.best.max(1 + done.best);
+                }
+            }
+        }
     }
     memo
 }
@@ -1478,5 +1503,33 @@ mod tests {
             rewrite_identifiers("FUN_1(); FUN_10(); xFUN_1", &map),
             "init(); FUN_10(); xFUN_1"
         );
+    }
+
+    #[test]
+    fn call_depths_handles_deep_chains_and_cycles_iteratively() {
+        let dir = tempfile::tempdir().unwrap();
+        let sha = "c".repeat(64);
+        let cache = dir
+            .path()
+            .join(format!("{sha}-test-apihash1.core.decomp.jsonl"));
+        let mut lines = String::new();
+        // 5,000-node linear chain: 0 -> 1 -> ... -> 4999, plus a back-edge 4999 -> 4998 (cycle).
+        const N: u64 = 5_000;
+        for i in 0..N {
+            let calls = if i + 1 < N {
+                format!("[{}]", i + 1)
+            } else {
+                format!("[{}]", N - 2)
+            };
+            lines.push_str(&format!(
+                "{{\"type\":\"function\",\"address\":{i},\"name\":\"f_{i}\",\"calls\":{calls},\"text\":\"void f_{i}() {{}}\"}}\n"
+            ));
+        }
+        std::fs::write(&cache, lines).unwrap();
+        let mut engine = Engine::new("unused".into(), dir.path().into(), "test".into());
+        let index = engine.index(&sha).unwrap();
+        let depths = call_depths(&index);
+        assert_eq!(depths[&0], (N - 1) as usize + 1);
+        assert_eq!(depths[&(N - 1)], 1);
     }
 }

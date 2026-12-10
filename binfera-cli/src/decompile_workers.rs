@@ -43,6 +43,9 @@ fn run_stage(
             let Some(mut command) = pending.pop_front() else {
                 break;
             };
+            // Avoid flashing a console window per worker when invoked from a GUI app on Windows.
+            #[cfg(windows)]
+            std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
             let mut child = command
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())

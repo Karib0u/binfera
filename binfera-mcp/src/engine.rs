@@ -17,6 +17,14 @@ use binfera::triage::{CapabilitySites, Profiles};
 use binfera_project::Project;
 use tempfile::NamedTempFile;
 
+/// Prevent child processes from flashing a console window when invoked from a GUI host on Windows.
+pub(crate) fn hide_console_window(command: &mut Command) {
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(command, 0x0800_0000);
+    #[cfg(not(windows))]
+    let _ = command;
+}
+
 const JOB_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Clone, Debug)]
@@ -728,6 +736,7 @@ impl Engine {
             return Err("emulation request exceeds 8 MiB".into());
         }
         let mut command = Command::new(&self.exe);
+        hide_console_window(&mut command);
         if let Some(pack) = &self.api_hash_pack {
             command.arg("--api-hash-pack").arg(pack);
         }
@@ -789,7 +798,9 @@ impl Engine {
     }
 
     pub fn image_info(&self, path: &Path) -> Result<Value, String> {
-        let output = Command::new(&self.exe)
+        let mut command = Command::new(&self.exe);
+        hide_console_window(&mut command);
+        let output = command
             .args(["--image-info", "--json"])
             .arg(path)
             .env_remove("BINFERA_RULES_DIR")
@@ -911,6 +922,7 @@ fn run_job(
     api_hash_pack: Option<&Path>,
 ) -> Result<(), String> {
     let mut command = Command::new(exe);
+    hide_console_window(&mut command);
     // `BINFERA_RULES_DIR` is clap's environment fallback for `--rules`; only the capability run
     // reads rules, so only it sees the variable. The server may start from
     // any directory, where `./rules` does not exist: fall back to a rules directory kept beside the

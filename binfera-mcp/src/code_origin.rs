@@ -237,6 +237,7 @@ impl FamilyAnalysis {
 
     fn command(&self) -> Command {
         let mut command = Command::new(&self.exe);
+        crate::engine::hide_console_window(&mut command);
         command
             .env_remove("BINFERA_RULES_DIR")
             .env_remove("CAPA_RULES_DIR")
