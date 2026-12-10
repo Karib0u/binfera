@@ -60,7 +60,11 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y g++ zlib1g-dev
 
 
+      # Standalone Windows archives link the MSVC CRT statically so clean Windows VMs without
+      # the Visual C++ Redistributable can launch binfera.exe directly, and keep a 16 MiB stack.
       - name: Build
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static -C link-arg=/STACK:16777216"
         run: cargo build --release --locked -p binfera-cli ${{ matrix.features }} --target ${{ matrix.target }}
 
       - name: Stage archive
@@ -108,6 +112,15 @@ jobs:
           cd "$workdir"
 
           "$bin" --version
+
+          # Verify the Windows binary has no runtime dependency on VC++ Redistributable DLLs.
+          if [[ "${bin}" == *.exe ]]; then
+            if "$bin" --image-info "$bin" | grep -iqE 'vcruntime140|msvcp140'; then
+              echo "error: Windows release binary still imports VC++ Redistributable DLLs" >&2
+              exit 1
+            fi
+            echo "ok: Windows binary links the MSVC CRT statically"
+          fi
 
           # Analysing raw shellcode is the one input format supported on every
           # runner (the binary itself is Mach-O on macOS, which binfera does
@@ -163,6 +176,15 @@ jobs:
           xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" \
             --apple-id "$NOTARY_APPLE_ID" --team-id "$NOTARY_TEAM_ID" --password "$NOTARY_PASSWORD" --wait
           "$bin" --version
+
+          # Verify the Windows binary has no runtime dependency on VC++ Redistributable DLLs.
+          if [[ "${bin}" == *.exe ]]; then
+            if "$bin" --image-info "$bin" | grep -iqE 'vcruntime140|msvcp140'; then
+              echo "error: Windows release binary still imports VC++ Redistributable DLLs" >&2
+              exit 1
+            fi
+            echo "ok: Windows binary links the MSVC CRT statically"
+          fi
 
       - name: Pack (tar.gz)
         if: matrix.os != 'windows-latest'
