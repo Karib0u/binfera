@@ -35,7 +35,12 @@ opt-level = 2
 [profile.dev.package."*"]
 opt-level = 2
 
-# Browser engine only; keep native release builds on their existing defaults.
+# Thin LTO improves cross-crate inlining across native CLI, MCP, and Python release builds
+# while keeping parallel codegen fast and preserving symbols for profilers (xperf, perf, Instruments).
+[profile.release]
+lto = "thin"
+
+# Browser engine only: size-optimized and stripped.
 [profile.wasm]
 inherits = "release"
 opt-level = "s"
