@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
-const MAGIC: &[u8; 8] = b"BNVR0004";
+const MAGIC: &[u8; 8] = b"BNVR0005";
 const MAX_SNAPSHOT_SIZE: usize = 1_073_741_824;
 
 fn config() -> impl bincode::config::Config {
@@ -70,10 +70,11 @@ pub(super) fn write(
         native.instructions = instructions;
     }
     let (listed, rejected, warnings) = facts.select_analysis(bytes, native);
+    let packed = crate::packing::detect(&listed.image, bytes);
     if compatible {
         bincode::serde::encode_into_std_write(listed, &mut output, config()).map_err(error)?;
     }
-    bincode::serde::encode_into_std_write((&rejected, &warnings), &mut output, config())
+    bincode::serde::encode_into_std_write((&rejected, &warnings, &packed), &mut output, config())
         .map_err(error)?;
     output.flush().map_err(error)?;
     if output.get_ref().metadata().map_err(error)?.len() > MAX_SNAPSHOT_SIZE as u64 {
@@ -82,11 +83,19 @@ pub(super) fn write(
     Ok(())
 }
 
+pub(super) struct CachedRecovery {
+    pub(super) session: DecompilerSession,
+    pub(super) analysis: Analysis,
+    pub(super) rejected: BTreeSet<u64>,
+    pub(super) triage: Profiles,
+    pub(super) packed: Option<Packing>,
+}
+
 pub(super) fn open(
     bytes: &[u8],
     options: &BatchOptions,
     path: &Path,
-) -> Result<(DecompilerSession, Analysis, BTreeSet<u64>, Profiles), DecompileError> {
+) -> Result<CachedRecovery, DecompileError> {
     let started = std::time::Instant::now();
     let file = std::fs::File::open(path).map_err(error)?;
     if file.metadata().map_err(error)?.len() > MAX_SNAPSHOT_SIZE as u64 {
@@ -114,9 +123,15 @@ pub(super) fn open(
     } else {
         native
     };
-    let (rejected, warnings): (_, Vec<String>) =
+    let (rejected, warnings, packed): (_, Vec<String>, Option<Packing>) =
         bincode::serde::decode_from_reader(&mut input, config()).map_err(error)?;
     session.warnings.extend(warnings);
     session.initialization_ms = started.elapsed().as_secs_f64() * 1000.0;
-    Ok((session, analysis, rejected, triage))
+    Ok(CachedRecovery {
+        session,
+        analysis,
+        rejected,
+        triage,
+        packed,
+    })
 }

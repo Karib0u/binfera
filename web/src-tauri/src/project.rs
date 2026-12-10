@@ -413,6 +413,20 @@ pub async fn file_read(
     Ok(tauri::ipc::Response::new(bytes))
 }
 
+/// Formats the `/select,<path>` argument for Windows Explorer, stripping the `\\?\` verbatim
+/// prefix that `std::fs::canonicalize` produces on Windows (Explorer rejects verbatim paths).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn explorer_select_arg(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"/select,\\{unc}")
+    } else if let Some(plain) = text.strip_prefix(r"\\?\") {
+        format!("/select,{plain}")
+    } else {
+        format!("/select,{text}")
+    }
+}
+
 /// Shows a history entry's file in the system file manager.
 #[tauri::command]
 pub fn file_reveal(state: State<'_, Projects>, sha256: String) -> Result<(), String> {
@@ -436,7 +450,7 @@ pub fn file_reveal(state: State<'_, Projects>, sha256: String) -> Result<(), Str
     #[cfg(windows)]
     {
         command = std::process::Command::new("explorer");
-        command.arg(format!("/select,{}", path.display()));
+        command.arg(explorer_select_arg(&path));
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {
@@ -518,5 +532,21 @@ mod tests {
         assert!(!recent[0].retained);
         assert!(recent[0].missing);
         assert!(binfera_project::project_input(dir.path(), &project).is_err());
+    }
+
+    #[test]
+    fn explorer_select_arg_strips_windows_verbatim_prefixes() {
+        assert_eq!(
+            explorer_select_arg(Path::new(r"\\?\C:\Users\analyst\sample.exe")),
+            r"/select,C:\Users\analyst\sample.exe"
+        );
+        assert_eq!(
+            explorer_select_arg(Path::new(r"\\?\UNC\server\share\sample.exe")),
+            r"/select,\\server\share\sample.exe"
+        );
+        assert_eq!(
+            explorer_select_arg(Path::new(r"C:\Users\analyst\sample.exe")),
+            r"/select,C:\Users\analyst\sample.exe"
+        );
     }
 }

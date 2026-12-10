@@ -42,6 +42,10 @@ mod native {
         // Windows builds with Visual C++ (cl.exe), which also needs its own zlib: the `libz-sys`
         // crate builds one and hands over its include folder and library through `DEP_Z_*`.
         let msvc = target.contains("windows-msvc");
+        let crt_static = env::var("CARGO_CFG_TARGET_FEATURE")
+            .unwrap_or_default()
+            .split(',')
+            .any(|feature| feature == "crt-static");
         assert!(
             wasm || (host == target && (target.contains("linux") || target.contains("apple") || msvc)),
             "native decompiler requires a native Linux, macOS or Windows (MSVC) build, or the wasm32-unknown-emscripten target"
@@ -74,13 +78,21 @@ mod native {
             "sleigh-compile"
         });
         if msvc {
-            // One cl.exe invocation compiles and links the tool. cc finds Visual C++ and sets up
-            // its environment; the object files go in their own folder under the build directory.
+            // One cl.exe invocation compiles (in parallel via /MP) and links the tool, matching
+            // the CRT mode libz-sys compiled z.lib with (/MT under +crt-static, else /MD).
             let objects = out.join("sleigh-objects");
             fs::create_dir_all(&objects).expect("object folder");
             let mut command = compiler.get_compiler().to_command();
             command
-                .args(["/nologo", "/EHsc", "/O2", "/std:c++14", "/bigobj"])
+                .args([
+                    "/nologo",
+                    "/EHsc",
+                    "/O2",
+                    "/std:c++14",
+                    "/bigobj",
+                    "/MP",
+                    if crt_static { "/MT" } else { "/MD" },
+                ])
                 .args(WINDOWS_DEFINES)
                 .arg(format!("/I{}", source.display()))
                 .arg(format!("/Fo{}\\", objects.display()))

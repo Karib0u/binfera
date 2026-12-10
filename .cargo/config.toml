@@ -23,3 +23,11 @@ rustflags = [
   "-C", "link-arg=-sEXPORTED_RUNTIME_METHODS=FS,callMain",
   "-C", "link-arg=-sENVIRONMENT=web,worker,node",
 ]
+
+# Windows executables default to a 1 MiB main-thread stack (vs 8 MiB on macOS/Linux and 16 MiB
+# on WebAssembly above). Ghidra's C++ decompiler runs on the main thread and needs the same room.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "link-arg=/STACK:16777216"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "link-arg=/STACK:16777216"]

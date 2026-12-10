@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -16,6 +16,14 @@ use std::time::{Duration, Instant};
 use binfera::triage::{CapabilitySites, Profiles};
 use binfera_project::Project;
 use tempfile::NamedTempFile;
+
+/// Prevent child processes from flashing a console window when invoked from a GUI host on Windows.
+pub(crate) fn hide_console_window(command: &mut Command) {
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(command, 0x0800_0000);
+    #[cfg(not(windows))]
+    let _ = command;
+}
 
 const JOB_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
@@ -715,11 +723,11 @@ impl Engine {
         let input_path = dir.path().join("request.json");
         let output_path = dir.path().join("result.json");
         let error_path = dir.path().join("error.txt");
-        serde_json::to_writer(
-            File::create(&input_path).map_err(|e| e.to_string())?,
-            request,
-        )
-        .map_err(|e| e.to_string())?;
+        {
+            let mut writer = BufWriter::new(File::create(&input_path).map_err(|e| e.to_string())?);
+            serde_json::to_writer(&mut writer, request).map_err(|e| e.to_string())?;
+            writer.flush().map_err(|e| e.to_string())?;
+        }
         if std::fs::metadata(&input_path)
             .map_err(|e| e.to_string())?
             .len()
@@ -728,6 +736,7 @@ impl Engine {
             return Err("emulation request exceeds 8 MiB".into());
         }
         let mut command = Command::new(&self.exe);
+        hide_console_window(&mut command);
         if let Some(pack) = &self.api_hash_pack {
             command.arg("--api-hash-pack").arg(pack);
         }
@@ -784,12 +793,16 @@ impl Engine {
         {
             return Err("emulation output exceeds 16 MiB".into());
         }
-        serde_json::from_reader(File::open(output_path).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())
+        serde_json::from_reader(BufReader::new(
+            File::open(output_path).map_err(|e| e.to_string())?,
+        ))
+        .map_err(|e| e.to_string())
     }
 
     pub fn image_info(&self, path: &Path) -> Result<Value, String> {
-        let output = Command::new(&self.exe)
+        let mut command = Command::new(&self.exe);
+        hide_console_window(&mut command);
+        let output = command
             .args(["--image-info", "--json"])
             .arg(path)
             .env_remove("BINFERA_RULES_DIR")
@@ -911,6 +924,7 @@ fn run_job(
     api_hash_pack: Option<&Path>,
 ) -> Result<(), String> {
     let mut command = Command::new(exe);
+    hide_console_window(&mut command);
     // `BINFERA_RULES_DIR` is clap's environment fallback for `--rules`; only the capability run
     // reads rules, so only it sees the variable. The server may start from
     // any directory, where `./rules` does not exist: fall back to a rules directory kept beside the
@@ -959,6 +973,25 @@ pub(crate) fn configure_triage_pack(command: &mut Command, exe: &Path, target: &
     }
 }
 
+/// Kills a child process and any shard workers it spawned.
+fn kill_tree(pid: u32) {
+    #[cfg(unix)]
+    let _ = Command::new("kill")
+        .args(["-KILL", "--", &format!("-{pid}")])
+        .stderr(Stdio::null())
+        .status();
+    #[cfg(windows)]
+    {
+        let mut command = Command::new("taskkill");
+        command
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+        let _ = command.status();
+    }
+}
+
 /// Run an engine command with a verified input and publish only completed output.
 pub(crate) fn run_cached(
     mut command: Command,
@@ -968,18 +1001,20 @@ pub(crate) fn run_cached(
 ) -> Result<(), String> {
     let out = binfera_project::cache_tempfile(target).map_err(|e| e.to_string())?;
     let mut err = binfera_project::cache_tempfile(target).map_err(|e| e.to_string())?;
-    let mut child = command
+    command
         .arg(path)
         .stdin(Stdio::null())
         .stdout(out.reopen().map_err(|e| e.to_string())?)
-        .stderr(err.reopen().map_err(|e| e.to_string())?)
-        .spawn()
-        .map_err(|e| {
-            format!(
-                "cannot run {}: {e}",
-                command.get_program().to_string_lossy()
-            )
-        })?;
+        .stderr(err.reopen().map_err(|e| e.to_string())?);
+    // Isolate the job in its own process group so a timeout kills `--decompile-all` shard workers too.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let mut child = command.spawn().map_err(|e| {
+        format!(
+            "cannot run {}: {e}",
+            command.get_program().to_string_lossy()
+        )
+    })?;
     let started = Instant::now();
     let status = loop {
         match child.try_wait() {
@@ -988,6 +1023,7 @@ pub(crate) fn run_cached(
                 std::thread::sleep(Duration::from_millis(200));
             }
             result => {
+                kill_tree(child.id());
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(result

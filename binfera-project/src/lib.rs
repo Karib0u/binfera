@@ -281,12 +281,28 @@ pub fn sample_path(dir: &Path, sha: &str) -> Result<PathBuf, Error> {
 pub fn retain_sample(dir: &Path, bytes: &[u8]) -> Result<(String, PathBuf), Error> {
     let sha = hash_bytes(bytes);
     let path = sample_path(dir, &sha)?;
-    if !path.is_file() || !hash_file(&path).is_ok_and(|(actual, _)| actual == sha) {
+    let exists = path.is_file();
+    if !exists || !hash_file(&path).is_ok_and(|(actual, _)| actual == sha) {
         let parent = path.parent().expect("sample directory");
         std::fs::create_dir_all(parent)?;
-        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        let mut file = cache::cache_tempfile(&path)?;
         file.write_all(bytes)?;
-        file.persist(&path).map_err(|e| e.error)?;
+        file.as_file().sync_data().ok();
+        if exists {
+            // An existing file failed its hash check: overwrite the corrupt copy.
+            #[cfg(windows)]
+            let target = parent.canonicalize()?.join(
+                path.file_name()
+                    .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?,
+            );
+            #[cfg(not(windows))]
+            let target = &path;
+            file.persist(target).map_err(|e| e.error)?;
+        } else {
+            // Normal path: publish without clobbering, so concurrent retainers racing on the
+            // same SHA-256 succeed even when another process holds the file open on Windows.
+            cache::publish_cache_file(file, &path)?;
+        }
     }
     Ok((sha, path))
 }
@@ -342,6 +358,27 @@ fn resolve_project_input<T>(
     ))
 }
 
+/// Resolves the Windows data directory: prefers `%LOCALAPPDATA%\binfera` (keeping caches,
+/// retained samples, and WAL SQLite off Roaming/SMB profiles), falling back to an existing
+/// `%APPDATA%\binfera` when it already holds a `projects.sqlite3` database.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_data_dir(
+    local_appdata: Option<PathBuf>,
+    appdata: Option<PathBuf>,
+    home: PathBuf,
+) -> PathBuf {
+    let local = local_appdata.map(|d| d.join("binfera"));
+    let roaming = appdata.map(|d| d.join("binfera"));
+    if let (Some(local_dir), Some(roaming_dir)) = (&local, &roaming) {
+        if !local_dir.join("projects.sqlite3").is_file()
+            && roaming_dir.join("projects.sqlite3").is_file()
+        {
+            return roaming_dir.clone();
+        }
+    }
+    local.or(roaming).unwrap_or_else(|| home.join("binfera"))
+}
+
 /// The default per-user data directory, overridable with `BINFERA_DATA_DIR`.
 pub fn data_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("BINFERA_DATA_DIR") {
@@ -354,10 +391,11 @@ pub fn data_dir() -> PathBuf {
     if cfg!(target_os = "macos") {
         home.join("Library/Application Support/binfera")
     } else if cfg!(windows) {
-        std::env::var_os("APPDATA")
-            .map(PathBuf::from)
-            .unwrap_or(home)
-            .join("binfera")
+        windows_data_dir(
+            std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
+            std::env::var_os("APPDATA").map(PathBuf::from),
+            home,
+        )
     } else {
         std::env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
@@ -1709,5 +1747,35 @@ mod tests {
         assert_eq!(s.save_report(&h, "b", "{}", "# b").unwrap().version, 2);
         assert_eq!(s.report(&h, Some(1)).unwrap().1, "# a");
         assert_eq!(s.reports(&h).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn windows_data_dir_prefers_local_and_keeps_legacy_roaming_db() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = dir.path().join("Local");
+        let roaming = dir.path().join("Roaming");
+        let home = dir.path().join("Home");
+
+        // Fresh install: uses LocalAppData.
+        assert_eq!(
+            windows_data_dir(Some(local.clone()), Some(roaming.clone()), home.clone()),
+            local.join("binfera")
+        );
+
+        // Existing legacy Roaming database without a Local one: keeps Roaming.
+        std::fs::create_dir_all(roaming.join("binfera")).unwrap();
+        std::fs::write(roaming.join("binfera/projects.sqlite3"), b"").unwrap();
+        assert_eq!(
+            windows_data_dir(Some(local.clone()), Some(roaming.clone()), home.clone()),
+            roaming.join("binfera")
+        );
+
+        // Once Local has a database too, Local wins.
+        std::fs::create_dir_all(local.join("binfera")).unwrap();
+        std::fs::write(local.join("binfera/projects.sqlite3"), b"").unwrap();
+        assert_eq!(
+            windows_data_dir(Some(local.clone()), Some(roaming), home),
+            local.join("binfera")
+        );
     }
 }

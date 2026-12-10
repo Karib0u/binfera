@@ -21,7 +21,7 @@ use binfera::freeze::Freeze;
 use binfera::parallel::{AnalysisOptions, Jobs};
 use binfera::rd::{ResultDocument, ARCH_AUTO, OS_AUTO};
 use binfera::render::{default, verbose, vverbose};
-use binfera::rules::{load_rule_directory, Rule};
+use binfera::rules::{load_rule_directory, load_rule_sources, Rule};
 
 #[cfg(all(feature = "decompiler", not(target_arch = "wasm32")))]
 mod decompile_serve;
@@ -468,6 +468,13 @@ fn report_progress(phase: &str, done: usize, total: usize) {
     use std::io::Write;
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
+    // Avoid acquiring the global mutex and reading the hardware clock on every function across
+    // parallel worker threads (slow on VMs with trapped clocks). Phase starts (done == 0) and
+    // completions (done == total) always pass; intermediate ticks stride up to 64 on large batches.
+    let stride = (total / 128).clamp(1, 64);
+    if done != 0 && done != total && !done.is_multiple_of(stride) {
+        return;
+    }
     static LAST: Mutex<Option<(String, Instant)>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let now = Instant::now();
@@ -488,22 +495,75 @@ fn report_progress(phase: &str, done: usize, total: usize) {
     let _ = writeln!(std::io::stderr().lock(), "{line}");
 }
 
+enum RuleSource {
+    Directory(PathBuf),
+    #[cfg(not(target_arch = "wasm32"))]
+    Embedded,
+}
+
+impl RuleSource {
+    fn label(&self) -> String {
+        match self {
+            RuleSource::Directory(dir) => canonical_path_string(dir),
+            #[cfg(not(target_arch = "wasm32"))]
+            RuleSource::Embedded => embedded_rules::label().to_owned(),
+        }
+    }
+
+    fn is_missing_default(&self, explicit: bool) -> bool {
+        match self {
+            RuleSource::Directory(dir) => !explicit && !dir.is_dir(),
+            #[cfg(not(target_arch = "wasm32"))]
+            RuleSource::Embedded => false,
+        }
+    }
+
+    fn load(&self, options: &AnalysisOptions, hint: bool) -> Result<Vec<Rule>, CliError> {
+        match self {
+            RuleSource::Directory(dir) => load_rule_directory(dir, options).map_err(|e| {
+                let suffix = if hint {
+                    "\nPoint --rules (or BINFERA_RULES_DIR) at a directory of rules, or run `binfera fetch-rules`."
+                } else {
+                    ""
+                };
+                CliError::new(
+                    E_INVALID_RULE,
+                    format!("loading rules from {}: {e}{suffix}", dir.display()),
+                )
+            }),
+            #[cfg(not(target_arch = "wasm32"))]
+            RuleSource::Embedded => {
+                let entries = embedded_rules::entries().ok_or_else(|| {
+                    CliError::new(
+                        E_INVALID_RULE,
+                        "embedded rule pack is empty or corrupt".to_owned(),
+                    )
+                })?;
+                load_rule_sources(&entries, options).map_err(|e| {
+                    CliError::new(E_INVALID_RULE, format!("loading embedded rules: {e}"))
+                })
+            }
+        }
+    }
+}
+
 impl Cli {
-    /// The rule directory to load, resolving the default when neither
+    /// The rule source to load, resolving the default when neither
     /// `--rules` nor `BINFERA_RULES_DIR` was given.
     ///
     /// `./rules` comes first: that is a source checkout with the capa-rules
     /// submodule initialised, and it is what every existing invocation means.
     /// The fallback is `rules/` beside the executable, which is how the release
     /// archive is laid out -- without it, an unpacked archive only works when
-    /// the working directory happens to be the archive's own.
-    fn rules_dir(&self) -> PathBuf {
+    /// the working directory happens to be the archive's own. Last, the rules
+    /// built into the binary are parsed directly from memory.
+    fn rule_source(&self) -> RuleSource {
         if let Some(explicit) = &self.rules {
-            return explicit.clone();
+            return RuleSource::Directory(explicit.clone());
         }
         // The variable's old name, still honoured.
         if let Some(legacy) = std::env::var_os("CAPA_RULES_DIR").filter(|v| !v.is_empty()) {
-            return PathBuf::from(legacy);
+            return RuleSource::Directory(PathBuf::from(legacy));
         }
         // An empty folder (an uninitialised submodule, say) is not a rule set: skip it.
         let has_rules = |dir: &std::path::Path| {
@@ -513,21 +573,21 @@ impl Cli {
         };
         let cwd_rules = PathBuf::from("rules");
         if has_rules(&cwd_rules) {
-            return cwd_rules;
+            return RuleSource::Directory(cwd_rules);
         }
         if let Some(beside_exe) = std::env::current_exe()
             .ok()
             .and_then(|exe| exe.parent().map(|dir| dir.join("rules")))
             .filter(|beside_exe| has_rules(beside_exe))
         {
-            return beside_exe;
+            return RuleSource::Directory(beside_exe);
         }
-        // Last, the rules built into the binary, unpacked once into the data directory.
+        // Last, the rules built into the binary, parsed directly from memory.
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(embedded) = embedded_rules::unpack() {
-            return embedded;
+        if embedded_rules::is_available() {
+            return RuleSource::Embedded;
         }
-        cwd_rules
+        RuleSource::Directory(cwd_rules)
     }
 
     /// The analysis-shaped knobs `binfera::api` reads. `os`/`arch` collapse
@@ -767,8 +827,8 @@ fn diff_analyses(
         );
         return Ok(None);
     }
-    let rules_dir = cli.rules_dir();
-    if cli.rules.is_none() && !rules_dir.is_dir() {
+    let rule_source = cli.rule_source();
+    if rule_source.is_missing_default(cli.rules.is_some()) {
         warnings.push(
             "capabilities were not compared: no rules found; pass --rules or run `binfera fetch-rules`"
                 .to_string(),
@@ -776,15 +836,10 @@ fn diff_analyses(
         return Ok(None);
     }
     let options = cli.analysis_options();
-    let rules = load_rule_directory(&rules_dir, &options).map_err(|e| {
-        CliError::new(
-            E_INVALID_RULE,
-            format!("loading rules from {}: {e}", rules_dir.display()),
-        )
-    })?;
+    let rules = rule_source.load(&options, false)?;
     let ruleset = MatchingRuleSet::new(rules)
         .map_err(|e| CliError::new(E_INVALID_RULE, format!("building the rule set: {e}")))?;
-    let rules_path = canonical_path_string(&rules_dir);
+    let rules_path = rule_source.label();
     let mut analyze = |(path, bytes): (&std::path::Path, &[u8])| {
         let input = api::Input {
             bytes,
@@ -1032,10 +1087,11 @@ fn run_analysis(cli: &Cli, timings: &mut Timings) -> Result<(), CliError> {
         return run_triage(&bytes, cli);
     }
 
+    let rule_source = cli.rule_source();
     let input = api::Input {
         bytes: &bytes,
         sample_path: canonical_path_string(input_file),
-        rules_paths: vec![canonical_path_string(&cli.rules_dir())],
+        rules_paths: vec![rule_source.label()],
         argv: Some(std::env::args().skip(1).collect()),
     };
 
@@ -1055,18 +1111,8 @@ fn run_analysis(cli: &Cli, timings: &mut Timings) -> Result<(), CliError> {
         return Ok(());
     }
 
-    let rules_dir = cli.rules_dir();
     let ruleset = timed(&mut timings.rules, || {
-        let mut rules: Vec<Rule> = load_rule_directory(&rules_dir, &options).map_err(|e| {
-            CliError::new(
-                E_INVALID_RULE,
-                format!(
-                    "loading rules from {}: {e}\nPoint --rules (or BINFERA_RULES_DIR) at a directory \
-                     of rules, or run `binfera fetch-rules`.",
-                    rules_dir.display()
-                ),
-            )
-        })?;
+        let mut rules: Vec<Rule> = rule_source.load(&options, true)?;
 
         if let Some(tag) = &cli.tag {
             rules = api::filter_rules_by_tag(rules, tag);
@@ -1511,7 +1557,8 @@ fn run_decompile_all(bytes: &[u8], cli: &Cli) -> Result<(), CliError> {
         let available = Jobs::available();
         cli.jobs.unwrap_or(available).min(available)
     };
-    let mut out = std::io::stdout().lock();
+    let stdout = std::io::stdout();
+    let mut out = std::io::BufWriter::with_capacity(64 * 1024, stdout.lock());
     #[cfg(not(target_arch = "wasm32"))]
     if cli.decompile_cache.is_none() && cli.decompile_retry.is_empty() && !cli.start_evidence {
         if cli.shard.is_some() && cli.jobs.is_some_and(|jobs| jobs.get() > 1) {
@@ -1677,6 +1724,24 @@ fn load_cached_api_hash_filter(stamp: &ApiHashPackStamp, db: &binfera::api_hash:
 }
 
 #[cfg(all(feature = "decompiler", not(target_arch = "wasm32")))]
+fn write_cache_atomic(target: &std::path::Path, bytes: &[u8]) {
+    use std::io::Write;
+    let Ok(mut temp) = binfera_project::cache_tempfile(target) else {
+        return;
+    };
+    if temp.write_all(bytes).is_err() || temp.flush().is_err() {
+        return;
+    }
+    #[cfg(windows)]
+    let target = target
+        .parent()
+        .and_then(|dir| dir.canonicalize().ok())
+        .and_then(|dir| Some(dir.join(target.file_name()?)))
+        .unwrap_or_else(|| target.to_path_buf());
+    let _ = temp.persist(target);
+}
+
+#[cfg(all(feature = "decompiler", not(target_arch = "wasm32")))]
 fn save_validated_api_hash_stamp(stamp: &ApiHashPackStamp, db: &binfera::api_hash::Database) {
     let dir = binfera_project::data_dir().join("cache");
     if std::fs::create_dir_all(&dir).is_err() {
@@ -1685,7 +1750,7 @@ fn save_validated_api_hash_stamp(stamp: &ApiHashPackStamp, db: &binfera::api_has
     let key = api_hash_stamp_key(&stamp.path);
     if stamp.len > 4 * 1024 * 1024 {
         if let Ok(filter_bytes) = db.build_core_filter_bytes() {
-            let _ = std::fs::write(dir.join(format!("{key}.filter.bin")), filter_bytes);
+            write_cache_atomic(&dir.join(format!("{key}.filter.bin")), &filter_bytes);
         }
     }
     let val = serde_json::json!({
@@ -1695,7 +1760,7 @@ fn save_validated_api_hash_stamp(stamp: &ApiHashPackStamp, db: &binfera::api_has
         "modified_nanos": stamp.modified_nanos,
     });
     if let Ok(encoded) = serde_json::to_vec(&val) {
-        let _ = std::fs::write(dir.join(format!("{key}.stamp.json")), encoded);
+        write_cache_atomic(&dir.join(format!("{key}.stamp.json")), &encoded);
     }
 }
 

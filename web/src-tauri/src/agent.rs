@@ -190,12 +190,14 @@ fn child_path() -> std::ffi::OsString {
 }
 
 fn version_of(program: &PathBuf) -> Option<String> {
-    let out = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .arg("--version")
         .env("PATH", child_path())
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
+        .stdin(Stdio::null());
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+    let out = command.output().ok()?;
     String::from_utf8_lossy(&out.stdout)
         .lines()
         .next()

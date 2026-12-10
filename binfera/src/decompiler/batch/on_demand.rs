@@ -35,7 +35,12 @@ impl OnDemandDecompiler {
         }
         let cached = snapshot.and_then(|path| cache::open(bytes, options, path).ok());
         let (mut session, analysis, rejected, triage) = match cached {
-            Some(prepared) => prepared,
+            Some(cached) => (
+                cached.session,
+                cached.analysis,
+                cached.rejected,
+                cached.triage,
+            ),
             None => {
                 // Leave the additional compatibility pass to the background batch.
                 let started = std::time::Instant::now();

@@ -110,6 +110,7 @@ impl Worker {
     ) -> Result<Self, String> {
         let started = Instant::now();
         let mut command = Command::new(exe);
+        crate::engine::hide_console_window(&mut command);
         crate::engine::configure_triage_pack(&mut command, exe, &target);
         if let Some(pack) = api_hash_pack {
             command.arg("--api-hash-pack").arg(pack);
