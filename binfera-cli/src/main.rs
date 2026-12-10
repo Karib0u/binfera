@@ -1712,6 +1712,24 @@ fn load_cached_api_hash_filter(stamp: &ApiHashPackStamp, db: &binfera::api_hash:
 }
 
 #[cfg(all(feature = "decompiler", not(target_arch = "wasm32")))]
+fn write_cache_atomic(target: &std::path::Path, bytes: &[u8]) {
+    use std::io::Write;
+    let Ok(mut temp) = binfera_project::cache_tempfile(target) else {
+        return;
+    };
+    if temp.write_all(bytes).is_err() || temp.flush().is_err() {
+        return;
+    }
+    #[cfg(windows)]
+    let target = target
+        .parent()
+        .and_then(|dir| dir.canonicalize().ok())
+        .and_then(|dir| Some(dir.join(target.file_name()?)))
+        .unwrap_or_else(|| target.to_path_buf());
+    let _ = temp.persist(target);
+}
+
+#[cfg(all(feature = "decompiler", not(target_arch = "wasm32")))]
 fn save_validated_api_hash_stamp(stamp: &ApiHashPackStamp, db: &binfera::api_hash::Database) {
     let dir = binfera_project::data_dir().join("cache");
     if std::fs::create_dir_all(&dir).is_err() {
@@ -1720,7 +1738,7 @@ fn save_validated_api_hash_stamp(stamp: &ApiHashPackStamp, db: &binfera::api_has
     let key = api_hash_stamp_key(&stamp.path);
     if stamp.len > 4 * 1024 * 1024 {
         if let Ok(filter_bytes) = db.build_core_filter_bytes() {
-            let _ = std::fs::write(dir.join(format!("{key}.filter.bin")), filter_bytes);
+            write_cache_atomic(&dir.join(format!("{key}.filter.bin")), &filter_bytes);
         }
     }
     let val = serde_json::json!({
@@ -1730,7 +1748,7 @@ fn save_validated_api_hash_stamp(stamp: &ApiHashPackStamp, db: &binfera::api_has
         "modified_nanos": stamp.modified_nanos,
     });
     if let Ok(encoded) = serde_json::to_vec(&val) {
-        let _ = std::fs::write(dir.join(format!("{key}.stamp.json")), encoded);
+        write_cache_atomic(&dir.join(format!("{key}.stamp.json")), &encoded);
     }
 }
 

@@ -5,8 +5,9 @@ use binfera::family::StringOriginKind;
 use binfera_project::{Edit, EditKind, Error as ProjectError, Project, Source, Store};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 const INSTRUCTIONS: &str = "Binfera: deterministic static analysis of executables (PE, ELF, Mach-O) with a decompiler, capability \
 detection and a persistent project per file. After open_binary, use list_functions and get_function to start reading code. \
@@ -23,6 +24,9 @@ pub struct Tools {
     store: Store,
     engine: Engine,
     version: String,
+    /// Cached `(path, len, modified)` for previously SHA-256-verified project inputs so polling
+    /// `get_project` checks metadata instead of re-hashing the whole binary on every poll.
+    verified_paths: HashMap<String, (PathBuf, u64, SystemTime)>,
 }
 
 fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
@@ -207,6 +211,7 @@ impl Tools {
             store,
             engine,
             version,
+            verified_paths: HashMap::new(),
         }
     }
 
@@ -397,10 +402,27 @@ impl Tools {
         Ok((documented, library))
     }
 
-    fn path_for(&self, project: &Project) -> Result<String, String> {
-        binfera_project::project_input(self.engine.data_dir()?, project)
-            .map(|p| p.to_string_lossy().into_owned())
-            .map_err(project_err)
+    fn path_for(&mut self, project: &Project) -> Result<String, String> {
+        if let Some((path, len, modified)) = self.verified_paths.get(&project.sha256) {
+            if let Ok(meta) = std::fs::metadata(path) {
+                if meta.is_file()
+                    && meta.len() == *len
+                    && meta.modified().ok().as_ref() == Some(modified)
+                {
+                    return Ok(path.to_string_lossy().into_owned());
+                }
+            }
+            self.verified_paths.remove(&project.sha256);
+        }
+        let path = binfera_project::project_input(self.engine.data_dir()?, project)
+            .map_err(project_err)?;
+        if let Ok(meta) = std::fs::metadata(&path) {
+            if let Ok(modified) = meta.modified() {
+                self.verified_paths
+                    .insert(project.sha256.clone(), (path.clone(), meta.len(), modified));
+            }
+        }
+        Ok(path.to_string_lossy().into_owned())
     }
 
     fn get_overview(&mut self, args: &Value) -> Result<Value, String> {

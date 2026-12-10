@@ -47,8 +47,22 @@ pub fn cache_max_bytes() -> u64 {
         .unwrap_or(2 * 1024 * 1024 * 1024)
 }
 
+/// Minimum age before updating a cache file's mtime, avoiding write-mode opens and AV hooks on
+/// every function lookup or status poll on Windows.
+const TOUCH_INTERVAL: Duration = Duration::from_secs(60);
+
 /// Best effort: a read-only cache remains usable even when its timestamp cannot be updated.
 pub fn touch_cache_file(path: &Path) {
+    if let Ok(meta) = fs::metadata(path) {
+        if meta
+            .modified()
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age < TOUCH_INTERVAL)
+        {
+            return;
+        }
+    }
     if let Ok(file) = File::options().write(true).open(path) {
         let _ = file.set_modified(SystemTime::now());
     }
@@ -162,5 +176,21 @@ mod tests {
         assert!(active.exists());
         assert!(dir.path().join("nested").is_dir());
         prune_cache(&dir.path().join("missing"), 0).unwrap();
+    }
+
+    #[test]
+    fn touch_cache_file_skips_recently_modified_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let recent = entry(dir.path(), "recent.decomp.jsonl", 10);
+        let before = fs::metadata(&recent).unwrap().modified().unwrap();
+        touch_cache_file(&recent);
+        let after = fs::metadata(&recent).unwrap().modified().unwrap();
+        assert_eq!(before, after);
+
+        let stale = entry(dir.path(), "stale.decomp.jsonl", 120);
+        let stale_before = fs::metadata(&stale).unwrap().modified().unwrap();
+        touch_cache_file(&stale);
+        let stale_after = fs::metadata(&stale).unwrap().modified().unwrap();
+        assert!(stale_after > stale_before);
     }
 }
