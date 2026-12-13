@@ -533,8 +533,10 @@ fn function_record(
     }
 }
 
-/// Place the largest functions first on the lightest shard. Positive weights mean that
-/// only the first `weighted.len()` shards can receive work, even for a very large `count`.
+/// Place the largest functions first on the lightest shard, and return the shard's functions
+/// largest first. A batch takes at least as long as its slowest function, so that one must not wait
+/// behind the rest of its shard. Positive weights mean that only the first `weighted.len()` shards
+/// can receive work, even for a very large `count`.
 fn balanced_shard(mut weighted: Vec<(usize, u64)>, index: usize, count: usize) -> Vec<u64> {
     let active = count.min(weighted.len());
     if index >= active {
@@ -552,7 +554,6 @@ fn balanced_shard(mut weighted: Vec<(usize, u64)>, index: usize, count: usize) -
             *load = Reverse((total + weight, shard));
         }
     }
-    addresses.sort_unstable();
     addresses
 }
 
@@ -603,8 +604,9 @@ mod tests {
         ];
         for input in [weighted.clone(), weighted.into_iter().rev().collect()] {
             assert_eq!(balanced_shard(input.clone(), 0, 3), [0x10, 0x20, 0x60]);
-            assert_eq!(balanced_shard(input.clone(), 1, 3), [0x30, 0x40]);
-            assert_eq!(balanced_shard(input, 2, 3), [0x50, 0x70]);
+            // Each shard starts with its heaviest function.
+            assert_eq!(balanced_shard(input.clone(), 1, 3), [0x40, 0x30]);
+            assert_eq!(balanced_shard(input, 2, 3), [0x70, 0x50]);
         }
     }
 }

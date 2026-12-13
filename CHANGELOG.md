@@ -4,6 +4,10 @@ Notable changes to binfera. Format follows [Keep a Changelog](https://keepachang
 
 ## [Unreleased]
 
+### Changed
+
+- **Faster whole-file decompiling with workers.** Each worker starts with its largest functions, and a function retried after a resource limit no longer waits for every other function: its retry starts as soon as a worker slot is free, with multiple retries running in parallel across free slots. Retry results can now arrive before `settled`. Files with a retry finished 13% to 26% sooner (`Coreinfo64.exe` 15.8 s to 13.7 s); elsewhere the change was within measurement noise.
+
 ## [1.3.0]
 
 ### Added
