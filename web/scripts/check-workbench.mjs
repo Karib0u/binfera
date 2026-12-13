@@ -23,7 +23,7 @@ try {
       __BINFERA_BUILD__: '{"version":"test","commit":null}' },
     plugins: [{ name: "workbench-fixtures", setup(b) {
       b.onResolve({ filter: /\/engine\/assets$/ }, () => ({ path: "engine-assets", namespace: "test" }));
-      b.onLoad({ filter: /.*/, namespace: "test" }, () => ({ contents: "export const NATIVE = false; export const getFamilyPackName = () => null;" }));
+      b.onLoad({ filter: /.*/, namespace: "test" }, () => ({ contents: "export const NATIVE = false; export const getFamilyPackName = () => null; export const decompilerStatus = async () => null; export const setDecompiler = async () => {};" }));
       b.onResolve({ filter: /\/(agent|project)\/client$/ }, ({ path }) => {
         const client = path.split("/").at(-2);
         return { path: fileURLToPath(new URL(`../src/dev/${client}.mock.ts`, import.meta.url)) };
