@@ -39,6 +39,8 @@ pub fn run() {
             engine::add_family_overlay,
             engine::remove_family_overlay,
             engine::cancel_engine,
+            engine::decompiler_status,
+            engine::set_decompiler,
             agent::agent_detect,
             agent::agent_models,
             agent::agent_run,

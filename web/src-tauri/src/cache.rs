@@ -21,6 +21,8 @@ pub struct Cache {
     /// The engine's version text with everything but letters, digits and dots replaced, as `binfera mcp` names its files.
     version: String,
     api_hash_key: Option<String>,
+    /// Set when another decompiler writes the text.
+    decompiler_key: Option<String>,
 }
 
 /// Which stored file a run belongs to, or `None` for runs not worth keeping: the three analysis
@@ -111,12 +113,13 @@ pub fn api_hash_pack(program: &Path) -> Option<PathBuf> {
 }
 
 impl Cache {
-    pub fn open(program: &Path) -> Cache {
+    pub fn open(program: &Path, decompiler: &binfera_project::DecompilerChoice) -> Cache {
         Cache {
             dir: binfera_project::data_dir().join("cache"),
             version: engine_version(program),
             api_hash_key: binfera_project::api_hash_cache_key(api_hash_pack(program).as_deref())
                 .ok(),
+            decompiler_key: decompiler.cache_key(),
         }
     }
 
@@ -131,9 +134,13 @@ impl Cache {
 
     fn decompile_entry(&self, sha: &str) -> Option<PathBuf> {
         let key = self.api_hash_key.as_deref()?;
+        let engine = self
+            .decompiler_key
+            .as_deref()
+            .map_or_else(String::new, |engine| format!("-{engine}"));
         Some(
             self.dir
-                .join(format!("{sha}-{}-{key}.decomp.jsonl", self.version)),
+                .join(format!("{sha}-{}-{key}{engine}.decomp.jsonl", self.version)),
         )
     }
 
@@ -252,6 +259,7 @@ mod tests {
             dir: dir.path().to_path_buf(),
             version: "1.0.0".into(),
             api_hash_key: Some("apihash1.core".into()),
+            decompiler_key: None,
         };
         let sha = "a".repeat(64);
         let run = args(&["{sample}", "--decompile-all", "--jobs", "8"]);
@@ -302,6 +310,7 @@ mod tests {
             dir: dir.path().into(),
             version: "test".into(),
             api_hash_key: Some("apihash1.core".into()),
+            decompiler_key: None,
         };
         let sha = "a".repeat(64);
         let run = args(&["{sample}", "--decompile-all"]);

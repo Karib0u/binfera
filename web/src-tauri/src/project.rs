@@ -253,10 +253,13 @@ pub struct Recent {
 }
 
 #[tauri::command]
-pub fn project_recent(state: State<'_, Projects>) -> Result<Vec<Recent>, String> {
+pub fn project_recent(
+    state: State<'_, Projects>,
+    engine: State<'_, crate::engine::Engine>,
+) -> Result<Vec<Recent>, String> {
     let cache = crate::engine::sidecar()
         .ok()
-        .map(|program| crate::cache::Cache::open(&program));
+        .map(|program| crate::cache::Cache::open(&program, &engine.decompiler()));
     state.with(|s| recent_projects(s, &binfera_project::data_dir(), cache.as_ref()))
 }
 

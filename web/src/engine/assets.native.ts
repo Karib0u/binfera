@@ -59,6 +59,15 @@ export async function loadFamilyPacks(): Promise<NativeFamilyPack[]> {
   return [base, ...overlays.filter((o): o is NativeFamilyPack => o.available)];
 }
 
+/** Which decompiler runs use, and the installed zword's version, if any. */
+export interface DecompilerStatus { decompiler: "ghidra" | "zword"; zword: string | null }
+export async function decompilerStatus(): Promise<DecompilerStatus | null> {
+  return invoke<DecompilerStatus>("decompiler_status");
+}
+export async function setDecompiler(decompiler: DecompilerStatus["decompiler"]): Promise<void> {
+  await invoke("set_decompiler", { decompiler });
+}
+
 export async function pickNativeFamilyPack(): Promise<NativeFamilyPack | null> {
   const status = await invoke<FamilyPackStatus | null>("select_family_pack");
   return status?.available ? status : null;

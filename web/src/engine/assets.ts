@@ -157,6 +157,10 @@ export function loadEngineId(): Promise<string | null> {
     .catch(() => { engineId = null; return null; });
 }
 
+/** Which decompiler the desktop app uses. The browser has only the built-in one. */
+export interface DecompilerStatus { decompiler: "ghidra" | "zword"; zword: string | null }
+export async function decompilerStatus(): Promise<DecompilerStatus | null> { return null; }
+export async function setDecompiler(_decompiler: DecompilerStatus["decompiler"]): Promise<void> {}
 export async function pickNativeFamilyPack(): Promise<null> { return null; }
 export async function pickNativeFamilyOverlay(): Promise<boolean> { return false; }
 export async function removeNativeFamilyOverlay(_index: number): Promise<void> {}

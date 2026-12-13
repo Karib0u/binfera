@@ -105,6 +105,10 @@ With a `BXFAM003` pack, an unnamed Trusted function shows the pack's trusted sym
 
 Library functions recognised by signature (CRT helpers, for example) are named automatically as the run `auto-library`, so the agent can focus on application code.
 
+## Another decompiler
+
+`binfera mcp --decompiler zword` serves pseudocode from [zword](decompiler.md#another-decompiler-zword), a separate program. Without the flag or `BINFERA_DECOMPILER`, the server uses the decompiler chosen in the desktop app, read when the server starts. Each decompiler's results are cached separately. Variable names differ between decompilers, so a renamed variable applies only to the text it was named in; function names, comments and stars apply to both.
+
 ## In the desktop app
 
 The desktop app opens the same projects. **Agent** (top right, or Cmd/Ctrl+J) opens a panel with two tabs:

@@ -30,6 +30,8 @@ mod decompile_workers;
 #[cfg(not(target_arch = "wasm32"))]
 mod embedded_rules;
 mod family_cmd;
+#[cfg(all(feature = "decompiler", not(target_arch = "wasm32")))]
+mod zword;
 
 // Supported input formats and native/managed detection are documented in docs/cli.md.
 #[derive(Parser)]
@@ -64,6 +66,19 @@ struct Cli {
     /// Offline API hash pack for decompilation (defaults to the native Core pack).
     #[arg(long, global = true, value_name = "PATH")]
     api_hash_pack: Option<PathBuf>,
+
+    /// Which decompiler writes the pseudocode [default: ghidra, the built-in one]. `zword` runs the
+    /// separately installed zword program (experimental); functions, names, listings and graphs
+    /// still come from binfera
+    #[cfg(not(target_arch = "wasm32"))]
+    #[arg(long, global = true, value_name = "ENGINE", env = "BINFERA_DECOMPILER", value_parser = ["ghidra", "zword"])]
+    decompiler: Option<String>,
+
+    /// With --decompiler zword: the zword executable [default: beside binfera, then PATH and the
+    /// usual install directories]
+    #[cfg(not(target_arch = "wasm32"))]
+    #[arg(long, global = true, value_name = "PATH", env = "BINFERA_ZWORD")]
+    zword: Option<PathBuf>,
 
     /// Decompile a supported native image function by virtual address (requires decompiler feature).
     /// Repeat the option for several functions; more than one needs --unit
@@ -699,10 +714,24 @@ fn run(cli: &Cli) -> Result<ExitCode, CliError> {
                     format!("cannot locate the binfera executable: {e}"),
                 )
             })?;
-            binfera_mcp::serve_stdio_with_api_hash_pack(
+            // Without a flag, agents see the text the desktop app shows.
+            let decompiler = cli
+                .decompiler
+                .as_deref()
+                .and_then(binfera_project::Decompiler::parse)
+                .unwrap_or_else(
+                    || binfera_project::Decompiler::saved(&binfera_project::data_dir()),
+                );
+            let decompiler = binfera_project::DecompilerChoice::new(
+                decompiler,
+                cli.zword.as_deref(),
+                Some(&exe),
+            );
+            binfera_mcp::serve_stdio_with_options(
                 exe,
                 binfera::VERSION_STRING,
                 cli.api_hash_pack.as_deref(),
+                decompiler,
             )
             .map_err(|e| CliError::new(E_CORRUPT_FILE, format!("mcp server: {e}")))?;
             return Ok(ExitCode::SUCCESS);
@@ -1560,6 +1589,17 @@ fn run_decompile_all(bytes: &[u8], cli: &Cli) -> Result<(), CliError> {
     let stdout = std::io::stdout();
     let mut out = std::io::BufWriter::with_capacity(64 * 1024, stdout.lock());
     #[cfg(not(target_arch = "wasm32"))]
+    if let Some(mut engine) = open_zword(cli)? {
+        return binfera::decompiler::decompile_all_external(
+            bytes,
+            &options,
+            signature_jobs,
+            &mut engine,
+            |event| write_batch_event(&mut out, event, cli.timing),
+        )
+        .map_err(decompile_error);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     if cli.decompile_cache.is_none() && cli.decompile_retry.is_empty() && !cli.start_evidence {
         if cli.shard.is_some() && cli.jobs.is_some_and(|jobs| jobs.get() > 1) {
             return Err(CliError::new(
@@ -1582,6 +1622,34 @@ fn run_decompile_all(bytes: &[u8], cli: &Cli) -> Result<(), CliError> {
     }
     decompile_all_with_signature_jobs(bytes, &options, signature_jobs, emit)
         .map_err(decompile_error)
+}
+
+/// The zword engine when `--decompiler zword` asks for it.
+#[cfg(all(feature = "decompiler", not(target_arch = "wasm32")))]
+fn open_zword(cli: &Cli) -> Result<Option<zword::Zword>, CliError> {
+    if cli.decompiler.as_deref() != Some(binfera_project::Decompiler::Zword.name()) {
+        return Ok(None);
+    }
+    let executable = std::env::current_exe().ok();
+    let path = binfera_project::find_zword(cli.zword.as_deref(), executable.as_deref())
+        .ok_or_else(|| {
+            CliError::new(
+                E_MISSING_FILE,
+                match &cli.zword {
+                    Some(path) => format!("zword was not found at {}", path.display()),
+                    None => {
+                        "zword was not found. Install it from https://github.com/sai2fast/zword, \
+                             or pass its path with --zword or BINFERA_ZWORD"
+                            .to_owned()
+                    }
+                },
+            )
+        })?;
+    // Reads mostly wait on their own process, and more than 16 gained nothing.
+    let jobs = cli.jobs.unwrap_or_else(Jobs::available).get().min(16);
+    zword::Zword::new(&path, jobs)
+        .map(Some)
+        .map_err(|e| CliError::new(E_CORRUPT_FILE, e))
 }
 
 #[cfg(feature = "decompiler")]
@@ -1868,6 +1936,31 @@ fn run_decompilation(cli: &Cli, bytes: &[u8], addresses: &[u64]) -> Result<(), C
         ));
     }
     let error = decompile_error;
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(mut engine) = open_zword(cli)? {
+        let [address] = addresses else {
+            return Err(CliError::new(
+                E_CORRUPT_FILE,
+                "--decompiler zword takes one --decompile-function at a time",
+            ));
+        };
+        if cli.unit {
+            return Err(CliError::new(
+                E_CORRUPT_FILE,
+                "--unit needs the built-in decompiler; drop --decompiler zword",
+            ));
+        }
+        let options = decompiler_options(cli, bytes)?;
+        let session =
+            binfera::decompiler::OnDemandDecompiler::open(bytes, &options, None).map_err(error)?;
+        session
+            .open_external(&mut engine, bytes, options.arch.as_deref())
+            .map_err(error)?;
+        let result = session
+            .external_text(&mut engine, *address)
+            .map_err(error)?;
+        return print_decompilation(cli, &result, session.warnings());
+    }
     let (mut session, _) = decompiler_options(cli, bytes)?.open(bytes).map_err(error)?;
     if cli.resource_retry {
         session.set_resource_retry_limits();
@@ -1916,13 +2009,22 @@ fn run_decompilation(cli: &Cli, bytes: &[u8], addresses: &[u64]) -> Result<(), C
         ));
     };
     let result = session.decompile_function(*address).map_err(error)?;
+    print_decompilation(cli, &result, session.warnings())
+}
+
+#[cfg(feature = "decompiler")]
+fn print_decompilation(
+    cli: &Cli,
+    result: &binfera::decompiler::Decompilation,
+    file_warnings: &[String],
+) -> Result<(), CliError> {
     if cli.quiet {
         return Ok(());
     }
     if cli.json {
-        let mut json = serde_json::to_value(&result)
+        let mut json = serde_json::to_value(result)
             .map_err(|e| CliError::new(E_CORRUPT_FILE, e.to_string()))?;
-        json["file_warnings"] = serde_json::json!(session.warnings());
+        json["file_warnings"] = serde_json::json!(file_warnings);
         if cli.resource_retry {
             json["lines"] = serde_json::json!(result.line_addresses);
             json["frame"] = serde_json::to_value(&result.frame)
@@ -1942,7 +2044,7 @@ fn run_decompilation(cli: &Cli, bytes: &[u8], addresses: &[u64]) -> Result<(), C
         );
     } else {
         print!("{}", result.text);
-        for warning in session.warnings().iter().chain(&result.warnings) {
+        for warning in file_warnings.iter().chain(&result.warnings) {
             eprintln!("warning: {warning}");
         }
         for note in &result.notes {

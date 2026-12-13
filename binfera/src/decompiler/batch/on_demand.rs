@@ -100,7 +100,52 @@ impl OnDemandDecompiler {
             }
             result => result,
         };
-        Ok(function_record(
+        Ok(self.record(address, result, true))
+    }
+
+    /// Give the recovered image to another decompiler, before [`Self::decompile_external`].
+    pub fn open_external(
+        &self,
+        engine: &mut dyn ExternalDecompiler,
+        bytes: &[u8],
+        arch: Option<&str>,
+    ) -> Result<(), DecompileError> {
+        let repaired = crate::extract::elf::without_corrupt_section_headers(bytes);
+        let bytes = repaired.as_deref().unwrap_or(bytes);
+        external::open(engine, bytes, arch, &self.analysis.image)
+    }
+
+    /// [`Self::decompile`] with the text from another decompiler. A failure is a record with an
+    /// `error`: it leaves this session usable.
+    pub fn decompile_external(
+        &self,
+        engine: &mut dyn ExternalDecompiler,
+        address: u64,
+    ) -> BatchFunction {
+        self.record(address, self.external_text(engine, address), false)
+    }
+
+    pub fn external_text(
+        &self,
+        engine: &mut dyn ExternalDecompiler,
+        address: u64,
+    ) -> Result<Decompilation, DecompileError> {
+        self.session
+            .decompile_external(engine, &self.analysis, address)
+    }
+
+    /// Image-wide diagnostics.
+    pub fn warnings(&self) -> &[String] {
+        self.session.warnings()
+    }
+
+    fn record(
+        &self,
+        address: u64,
+        result: Result<Decompilation, DecompileError>,
+        every_instruction_mapped: bool,
+    ) -> BatchFunction {
+        function_record(
             &self.session,
             &self.analysis,
             &self.references,
@@ -111,6 +156,7 @@ impl OnDemandDecompiler {
                 ..Default::default()
             },
             result,
-        ))
+            every_instruction_mapped,
+        )
     }
 }

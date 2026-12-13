@@ -11,6 +11,7 @@
 //! 3. `cancel_engine`: kills the whole process tree (`--jobs` workers are child processes).
 
 use crate::cache::{self, Cache};
+use binfera_project::{Decompiler, DecompilerChoice};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
@@ -38,6 +39,7 @@ struct Inner {
     family_pack: Mutex<Option<PathBuf>>,
     /// Packs layered over the base pack, in order. The webview names them by index only.
     family_overlays: Mutex<Vec<PathBuf>>,
+    decompiler: Mutex<DecompilerChoice>,
     /// Process id of each live run's `binfera` process (also its process group on Unix).
     running: Mutex<HashMap<u64, u32>>,
     /// Runs the frontend cancelled, so a cancel that races ahead of the spawn still takes effect.
@@ -56,9 +58,14 @@ impl Engine {
             samples: Mutex::default(),
             family_pack: Mutex::default(),
             family_overlays: Mutex::default(),
+            decompiler: Mutex::new(choose(Decompiler::saved(&binfera_project::data_dir()))),
             running: Mutex::default(),
             cancelled: Mutex::default(),
         }))
+    }
+
+    pub fn decompiler(&self) -> DecompilerChoice {
+        self.0.decompiler.lock().unwrap().clone()
     }
 
     /// Stops every run and removes the scratch directory.
@@ -519,6 +526,50 @@ pub async fn run_engine(
     .map_err(|e| e.to_string())?
 }
 
+fn choose(decompiler: Decompiler) -> DecompilerChoice {
+    DecompilerChoice::new(decompiler, None, sidecar().ok().as_deref())
+}
+
+/// Which decompiler runs use, and the zword program found on this computer.
+#[derive(Serialize)]
+pub struct DecompilerStatus {
+    decompiler: &'static str,
+    /// `zword 0.2.1 (commit ...)`, when it is installed and runs.
+    zword: Option<String>,
+}
+
+#[tauri::command]
+pub async fn decompiler_status(state: State<'_, Engine>) -> Result<DecompilerStatus, String> {
+    let current = state.inner().decompiler();
+    tauri::async_runtime::spawn_blocking(move || DecompilerStatus {
+        decompiler: current.decompiler.name(),
+        zword: choose(Decompiler::Zword).version().map(str::to_owned),
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Save the decompiler for this app and `binfera mcp`. The webview names one of two engines; the
+/// path of the program is found here.
+#[tauri::command]
+pub async fn set_decompiler(state: State<'_, Engine>, decompiler: String) -> Result<(), String> {
+    let engine = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let decompiler = Decompiler::parse(&decompiler).ok_or("unknown decompiler")?;
+        let choice = choose(decompiler);
+        if decompiler == Decompiler::Zword && choice.version().is_none() {
+            return Err("zword is not installed. Get it from github.com/sai2fast/zword.".into());
+        }
+        decompiler
+            .save(&binfera_project::data_dir())
+            .map_err(|e| format!("cannot save the choice: {e}"))?;
+        *engine.0.decompiler.lock().unwrap() = choice;
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// The pack paths a run's `{family_pack}` and `{family_overlay:N}` placeholders become.
 struct FamilyPacks {
     base: Option<PathBuf>,
@@ -559,7 +610,7 @@ fn run_blocking(
     // A run that was finished before is replayed instead of repeated.
     let cache = sha
         .filter(|_| sample.is_some() && cache::cacheable(&request.args))
-        .map(|sha| (Cache::open(&program), sha));
+        .map(|sha| (Cache::open(&program, &engine.decompiler()), sha));
     if let Some((cache, sha)) = &cache {
         if let Some(file) = cache.lookup(sha, &request.args) {
             return Ok(replay(file, request.id, inner, &on_line));
@@ -608,6 +659,13 @@ fn run_blocking(
             if let Some(path) = cache::api_hash_pack(&program) {
                 command.arg("--api-hash-pack").arg(path);
             }
+        }
+        if request
+            .args
+            .iter()
+            .any(|arg| matches!(arg.as_str(), "--decompile-all" | "--decompile-function"))
+        {
+            engine.decompiler().configure(&mut command);
         }
         command
             .args(&args)

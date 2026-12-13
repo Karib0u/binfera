@@ -1,4 +1,5 @@
 use crate::engine::Index;
+use binfera_project::DecompilerChoice;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -14,14 +15,22 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_LINE: u64 = 64 * 1024 * 1024;
 
 /// Keep one warm process per server. Opening a different image evicts the previous one.
-pub(crate) struct WorkerPool(Arc<Mutex<Option<Worker>>>, Option<PathBuf>);
+pub(crate) struct WorkerPool {
+    slot: Arc<Mutex<Option<Worker>>>,
+    api_hash_pack: Option<PathBuf>,
+    decompiler: DecompilerChoice,
+}
 
 impl WorkerPool {
-    pub(crate) fn new(api_hash_pack: Option<PathBuf>) -> Self {
-        Self::with_idle_timeout(IDLE_TIMEOUT, api_hash_pack)
+    pub(crate) fn new(api_hash_pack: Option<PathBuf>, decompiler: DecompilerChoice) -> Self {
+        Self::with_idle_timeout(IDLE_TIMEOUT, api_hash_pack, decompiler)
     }
 
-    fn with_idle_timeout(idle_timeout: Duration, api_hash_pack: Option<PathBuf>) -> Self {
+    fn with_idle_timeout(
+        idle_timeout: Duration,
+        api_hash_pack: Option<PathBuf>,
+        decompiler: DecompilerChoice,
+    ) -> Self {
         let slot = Arc::new(Mutex::new(None::<Worker>));
         let weak = Arc::downgrade(&slot);
         std::thread::spawn(move || loop {
@@ -36,11 +45,15 @@ impl WorkerPool {
                 slot.take();
             }
         });
-        Self(slot, api_hash_pack)
+        Self {
+            slot,
+            api_hash_pack,
+            decompiler,
+        }
     }
 
     pub(crate) fn remove(&self, sha: &str) {
-        let mut slot = self.0.lock().unwrap();
+        let mut slot = self.slot.lock().unwrap();
         if slot.as_ref().is_some_and(|worker| worker.sha == sha) {
             slot.take();
         }
@@ -54,7 +67,7 @@ impl WorkerPool {
         input: impl FnOnce() -> Result<Arc<NamedTempFile>, String>,
         use_worker: impl FnOnce(&mut Worker) -> Result<T, String>,
     ) -> Result<T, String> {
-        let mut slot = self.0.lock().unwrap();
+        let mut slot = self.slot.lock().unwrap();
         if target.is_file() {
             if slot.as_ref().is_some_and(|worker| worker.sha == sha) {
                 slot.take();
@@ -69,7 +82,8 @@ impl WorkerPool {
                 sha.to_owned(),
                 target,
                 input,
-                self.1.as_deref(),
+                self.api_hash_pack.as_deref(),
+                &self.decompiler,
             )?);
         }
         let worker = slot.as_mut().unwrap();
@@ -84,7 +98,7 @@ impl WorkerPool {
 
 impl Drop for WorkerPool {
     fn drop(&mut self) {
-        self.0.lock().unwrap().take();
+        self.slot.lock().unwrap().take();
     }
 }
 
@@ -107,6 +121,7 @@ impl Worker {
         target: PathBuf,
         input: Arc<NamedTempFile>,
         api_hash_pack: Option<&Path>,
+        decompiler: &DecompilerChoice,
     ) -> Result<Self, String> {
         let started = Instant::now();
         let mut command = Command::new(exe);
@@ -115,8 +130,9 @@ impl Worker {
         if let Some(pack) = api_hash_pack {
             command.arg("--api-hash-pack").arg(pack);
         }
+        command.args(["--decompile-serve", "--triage"]);
+        decompiler.configure(&mut command);
         let mut child = command
-            .args(["--decompile-serve", "--triage"])
             .arg(input.path())
             .env_remove("BINFERA_RULES_DIR")
             .env_remove("CAPA_RULES_DIR")
@@ -230,7 +246,7 @@ mod tests {
     #[test]
     fn request_timeout_kills_and_reaps_child() {
         let dir = tempfile::tempdir().unwrap();
-        let pool = WorkerPool::new(None);
+        let pool = WorkerPool::new(None, DecompilerChoice::default());
         let mut pid = 0;
         let error = pool
             .with(
@@ -246,14 +262,18 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(error, "on-demand decompiler timed out");
-        assert!(pool.0.lock().unwrap().is_none());
+        assert!(pool.slot.lock().unwrap().is_none());
         assert!(gone(pid));
     }
 
     #[test]
     fn an_idle_worker_is_reaped_without_a_new_request() {
         let dir = tempfile::tempdir().unwrap();
-        let pool = WorkerPool::with_idle_timeout(Duration::from_millis(50), None);
+        let pool = WorkerPool::with_idle_timeout(
+            Duration::from_millis(50),
+            None,
+            DecompilerChoice::default(),
+        );
         let pid = pool
             .with(
                 Path::new(STALLED_WORKER),
@@ -267,7 +287,7 @@ mod tests {
             )
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !pool.0.lock().unwrap().is_none() {
+        while !pool.slot.lock().unwrap().is_none() {
             assert!(Instant::now() < deadline, "worker still in the pool");
             std::thread::sleep(Duration::from_millis(20));
         }

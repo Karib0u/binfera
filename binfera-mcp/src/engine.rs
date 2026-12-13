@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use binfera::triage::{CapabilitySites, Profiles};
-use binfera_project::Project;
+use binfera_project::{DecompilerChoice, Project};
 use tempfile::NamedTempFile;
 
 /// Prevent child processes from flashing a console window when invoked from a GUI host on Windows.
@@ -411,6 +411,7 @@ pub struct Engine {
     workers: WorkerPool,
     api_hash_pack: Option<PathBuf>,
     api_hash_key: Option<String>,
+    decompiler: DecompilerChoice,
     images: HashMap<String, Arc<Image>>,
     strings: HashMap<String, Arc<Vec<StringEntry>>>,
     capability_sites: HashMap<String, Arc<CapabilitySites>>,
@@ -428,14 +429,15 @@ fn function_name(text: &str) -> Option<String> {
 
 impl Engine {
     pub fn new(exe: PathBuf, cache_dir: PathBuf, version: String) -> Engine {
-        Self::with_api_hash_pack(exe, cache_dir, version, None)
+        Self::with_options(exe, cache_dir, version, None, DecompilerChoice::default())
     }
 
-    pub(crate) fn with_api_hash_pack(
+    pub(crate) fn with_options(
         exe: PathBuf,
         cache_dir: PathBuf,
         version: String,
         explicit: Option<&Path>,
+        decompiler: DecompilerChoice,
     ) -> Engine {
         let api_hash_pack = binfera_project::find_api_hash_pack(
             explicit,
@@ -456,9 +458,10 @@ impl Engine {
             family,
             jobs: Arc::default(),
             indexes: HashMap::new(),
-            workers: WorkerPool::new(api_hash_pack.clone()),
+            workers: WorkerPool::new(api_hash_pack.clone(), decompiler.clone()),
             api_hash_pack,
             api_hash_key,
+            decompiler,
             images: HashMap::new(),
             strings: HashMap::new(),
             capability_sites: HashMap::new(),
@@ -483,7 +486,12 @@ impl Engine {
                 .api_hash_key
                 .as_deref()
                 .unwrap_or("apihash1.unavailable");
-            self.cache_dir.join(format!("{sha}-{safe}-{key}.{suffix}"))
+            let engine = self
+                .decompiler
+                .cache_key()
+                .map_or_else(String::new, |engine| format!("-{engine}"));
+            self.cache_dir
+                .join(format!("{sha}-{safe}-{key}{engine}.{suffix}"))
         } else {
             self.cache_dir.join(format!("{sha}-{safe}.{suffix}"))
         }
@@ -534,8 +542,16 @@ impl Engine {
         let target = self.cache_file(sha, job);
         let key = (sha.to_string(), job);
         let pack = self.api_hash_pack.clone();
+        let decompiler = self.decompiler.clone();
         std::thread::spawn(move || {
-            let outcome = run_job(&exe, input.path(), job, &target, pack.as_deref());
+            let outcome = run_job(
+                &exe,
+                input.path(),
+                job,
+                &target,
+                pack.as_deref(),
+                &decompiler,
+            );
             let mut jobs = jobs.lock().unwrap();
             match outcome {
                 Ok(()) => {
@@ -922,6 +938,7 @@ fn run_job(
     job: Job,
     target: &Path,
     api_hash_pack: Option<&Path>,
+    decompiler: &DecompilerChoice,
 ) -> Result<(), String> {
     let mut command = Command::new(exe);
     hide_console_window(&mut command);
@@ -953,7 +970,9 @@ fn run_job(
             if let Some(pack) = api_hash_pack {
                 command.arg("--api-hash-pack").arg(pack);
             }
-            command.args(["--decompile-all", "--triage", "--json"])
+            command.args(["--decompile-all", "--triage", "--json"]);
+            decompiler.configure(&mut command);
+            &mut command
         }
         Job::Capa => command.arg("--json"),
     };
@@ -1197,7 +1216,16 @@ esac
         let target = dir.path().join("sample-test.decomp.jsonl");
         let run = |name: &str| {
             let (exe, target, sample) = (exe.clone(), target.clone(), dir.path().join(name));
-            std::thread::spawn(move || run_job(&exe, &sample, Job::Decompile, &target, None))
+            std::thread::spawn(move || {
+                run_job(
+                    &exe,
+                    &sample,
+                    Job::Decompile,
+                    &target,
+                    None,
+                    &DecompilerChoice::default(),
+                )
+            })
         };
         let first = run("first");
         let deadline = Instant::now() + Duration::from_secs(5);

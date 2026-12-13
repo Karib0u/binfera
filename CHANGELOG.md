@@ -8,6 +8,10 @@ Notable changes to binfera. Format follows [Keep a Changelog](https://keepachang
 
 - **Faster whole-file decompiling with workers.** Each worker starts with its largest functions, and a function retried after a resource limit no longer waits for every other function: its retry starts as soon as a worker is free. Retry results can now arrive before `settled`. Files with a retry finished 19% to 26% sooner (`Coreinfo64.exe` 15.8 s to 12.8 s); elsewhere the change was within measurement noise. A few functions decompile differently, because their output already depended on the order functions were processed in, as it does between `--jobs 1` and the default.
 
+### Added
+
+- **zword as an optional decompiler (experimental).** `--decompiler zword` takes pseudocode from a separately installed [zword](https://github.com/sai2fast/zword), in the CLI, the MCP server and the desktop app. Functions, names, assembly and graphs still come from Binfera, and Ghidra stays the default. [Another decompiler](docs/decompiler.md#another-decompiler-zword)
+
 ## [1.3.0]
 
 ### Added

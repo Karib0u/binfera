@@ -45,7 +45,7 @@ import { textAt } from "../engine/strings";
 import Wordmark from "../Wordmark";
 import BuildVersion from "../BuildVersion";
 import { ShellcodeNotice } from "../views/ShellcodeNotice";
-import { NATIVE } from "../engine/assets";
+import { NATIVE, decompilerStatus, setDecompiler, type DecompilerStatus } from "../engine/assets";
 import { ProgressLine, RunLabel, StatusPill } from "../views/RunStatus";
 import { importThunk } from "../annotations";
 import { resolvedSlots } from "../resolved";
@@ -94,6 +94,8 @@ export default function Workspace(props: WorkspaceProps) {
 interface WorkspaceProps {
   a: Analysis; onNew: () => void; onFile: (f: File) => void;
   onAnalyzeAgain?: () => void;
+  /** Opens the file again after another decompiler was chosen. Desktop only. */
+  onDecompilerChange?: () => void;
   onShellcodeChange?: (raw: RawCodeOptions) => void;
   /** Start a comparison with this file as one side; the other is chosen next. */
   onCompare?: () => void;
@@ -107,7 +109,7 @@ interface WorkspaceProps {
   embedded?: Embedding;
 }
 
-function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain, run, active, initial, embedded, notes }: WorkspaceProps & { notes: Notes }) {
+function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain, onDecompilerChange, run, active, initial, embedded, notes }: WorkspaceProps & { notes: Notes }) {
   const fnLabel = (ad: number, name?: string | null) => notes.label(ad, name ?? a.functions.get(ad)?.name ?? a.names.get(ad));
   const isStarred = (ad: number) => notes.isStarred(ad);
   const exportOf = (ad: number) => notes.exportOf(ad);
@@ -182,6 +184,8 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
   const [onlyStars, setOnlyStars] = useState(false);
   const [originFilter, setOriginFilter] = useState<FunctionOriginKind | null>(null);
   const [packsOpen, setPacksOpen] = useState(false);
+  const [decompiler, setDecompilerStatus] = useState<DecompilerStatus | null>(null);
+  useEffect(() => { void decompilerStatus().then(setDecompilerStatus, () => {}); }, []);
   const [fnSort, setFnSort] = useState<FnSort>("importance");
   const [hideLibrary, setHideLibrary] = useStored("hide-library", false);
   const [listingReq, setListingReq] = useState(0);
@@ -1116,6 +1120,14 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
   };
 
   const againMenu: MenuItem[] = onAnalyzeAgain ? [{ label: "Analyze again", onClick: onAnalyzeAgain }] : [];
+  // Offered only where zword is installed, or still chosen after it was removed.
+  const switchDecompiler = async () => {
+    const next = decompiler?.decompiler === "zword" ? "ghidra" : "zword";
+    try { await setDecompiler(next); onDecompilerChange?.(); } catch (e) { toast(String((e as Error)?.message ?? e)); }
+  };
+  const decompilerMenu: MenuItem[] = onDecompilerChange && !embedded && decompiler && (decompiler.zword || decompiler.decompiler === "zword")
+    ? [{ label: decompiler.decompiler === "zword" ? "Use the built-in decompiler" : "Use zword decompiler (experimental)", onClick: () => void switchDecompiler() }]
+    : [];
   const packsAvailable = !a.shellcode && (a.family || a.familyError || canManagePacks(a));
   const goMenu: MenuItem[] = [
     { label: "Undo", onClick: undo, disabled: !notes.canUndo() },
@@ -1157,6 +1169,7 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
       cmd("Toggle theme", flipTheme, theme === "dark" ? "to light" : "to dark"),
       ...(desktop && !embedded && hasCode ? [cmd(focus ? "Leave focus mode" : "Focus mode", () => { if (!focus) openCode(); setFocus(!focus); }, "F")] : []),
       ...(packsAvailable ? [cmd("Fingerprint packs…", () => setPacksOpen(true))] : []),
+      ...decompilerMenu.map((item) => cmd(item.label, item.onClick)),
       ...(a.settled ? [cmd("Export Markdown report", () => saveReport("md")), cmd("Export HTML report", () => saveReport("html"))] : []),
       ...(onCompare && !embedded ? [cmd("Compare with…", onCompare)] : []),
       ...(libraryCount ? [cmd(hideLibrary && originFilter !== "trusted" ? "Show library functions" : "Hide library functions", () => {
@@ -1180,6 +1193,7 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
     ...(!embedded && onCompare ? [{ label: "Compare with…", onClick: onCompare }] : []),
     ...(!embedded ? [{ label: "Analyze another file", onClick: onNew }] : []),
     ...(packsAvailable ? [{ label: "Fingerprint packs…", onClick: () => setPacksOpen(true) }] : []),
+    ...decompilerMenu,
     ...(!compact ? [{ label: theme === "dark" ? "Light mode" : "Dark mode", onClick: flipTheme }] : []),
     { label: "Keyboard shortcuts", onClick: () => setHelp(true) },
   ];

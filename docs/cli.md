@@ -93,6 +93,8 @@ Mach-O is detected automatically (or forced with `-f macho`), for thin or univer
 | `-f`, `--format <FORMAT>` | `auto`, `pe`, `elf`, `macho`, `dotnet`, `sc32`, `sc64` (raw shellcode), `freeze` |
 | `--os <OS>`, `--arch <ARCH>` | Override detection |
 | `--jobs <N>` | Threads for rules and matching; with `--decompile-all`, worker processes |
+| `--decompiler <ENGINE>` | `ghidra` (built in, the default) or `zword`, a separate program (experimental). Also `BINFERA_DECOMPILER`. See [Another decompiler: zword](decompiler.md#another-decompiler-zword) |
+| `--zword <PATH>` | The zword executable. Also `BINFERA_ZWORD` |
 | `--max-instructions <N>` | Refuse a file once recovery has decoded N instructions (exit status 14) |
 | `--timing` | Per-phase timings on stderr and `timings` in decompiler JSON |
 | `--progress` | Progress through recovery, capability extraction and matching on stderr, one JSON line each: `{"type":"progress","phase":"match","done":120,"total":480}`. Phases are `recover` and `decompiler` (no count), then `extract` and `match` (per function); at most ten lines a second per phase |
@@ -150,7 +152,7 @@ binfera sample.exe --query decompile --address 0x140001000 # the --decompile-all
 
 `--decompile-serve` analyses the file once, prints a `ready` record, then reads one JSON request per line on stdin and answers each with one line on stdout, until stdin closes. Repeat questions do not analyse the image again, so a tool asking many questions about one file should use it.
 
-The `ready` record holds `schema`, `binfera` (the version string), `functions` (entry addresses), `names` (decimal address keys), `arch`, `resolved_api_hashes`, `ops` (the operations this build answers) and, when profiles exist, `triage`.
+The `ready` record holds `schema`, `binfera` (the version string), `functions` (entry addresses), `names` (decimal address keys), `arch`, `resolved_api_hashes`, `ops` (the operations this build answers) and, when profiles exist, `triage`. With `--decompiler zword`, `engine` names the program and version that writes the text; the `--decompile-all` `start` record has the same field.
 
 A request is `{"op": "<op>", "address": <address>}`. `address` is a number, or a string read as hexadecimal. Without `op`, the request is a decompilation, as before the query operations existed. An unknown op, a missing address or an address with no function gives an `error` record (`op`, `error`, and `address` when one was given); the session goes on.
 

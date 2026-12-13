@@ -223,6 +223,30 @@ Embedded DWARF 4 and 5, in ELF, PE and Mach-O, compressed or not. It supplies fu
 !!! note "Not yet"
     Data and strings have no bytes, enumerators are not declared, indirect calls stay as printed. A unit compiles; it is never run, and a dropped argument still compiles. Units are refused for ELF, Go, Delphi/Borland, C++ or Rust names, DWARF types and functions with MSVC exception handlers.
 
+## Another decompiler: zword
+
+!!! warning "Experimental"
+    Tested with zword 0.2.1. Ghidra stays the default.
+
+Binfera can take the pseudocode from [zword](https://github.com/sai2fast/zword), a separate open-source program, while functions, names, assembly, graphs, strings and references still come from Binfera's own recovery. Install zword yourself: Binfera does not bundle or download it.
+
+```sh
+binfera sample.exe --decompiler zword --decompile-function 0x140001000
+binfera sample.exe --decompiler zword --decompile-all
+binfera mcp --decompiler zword
+```
+
+`--decompile-serve` and `--query decompile` accept it too. Binfera looks for the program in `--zword PATH`, `BINFERA_ZWORD`, beside its own executable, on `PATH`, then in `~/.cargo/bin`, `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin`. In the desktop app, the ⋯ menu offers it when it is installed. The browser always uses Ghidra.
+
+zword runs as a child process with a temporary store and a copy of the sample, in the system's temporary folder. Both are deleted when the run ends. A run that is killed instead, such as a cancelled desktop analysis, can leave them behind as a `binfera-zword-*` folder.
+
+**What differs**
+
+- **Speed.** Most whole files finish sooner. A file where zword does not recognise many of the functions Binfera found can take several times longer, because each of those is decompiled by a process of its own.
+- **Types.** zword does not use Binfera's Windows prototypes, so parameters are named after registers and constants stay numeric. Floating-point code prints as helper calls.
+- **Line mapping.** zword names one or two instructions a line, so selecting code highlights less of the assembly.
+- **Not available.** Stack frames and named call arguments in the listing, `--unit`, raw shellcode and relocatable object files. .NET assemblies still show IL.
+
 ## Limits
 
 | Limit | Default | Resource retry | Maximum configurable |

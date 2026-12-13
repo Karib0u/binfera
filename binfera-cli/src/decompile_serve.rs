@@ -7,7 +7,9 @@ use super::{
 
 /// Exit status of a `--query` the session could not answer (as for other usage errors).
 const E_QUERY: u8 = 2;
-use binfera::decompiler::{BatchEvent, DecompileError, OnDemandDecompiler, QUERY_SCHEMA};
+use binfera::decompiler::{
+    BatchEvent, DecompileError, ExternalDecompiler, OnDemandDecompiler, QUERY_SCHEMA,
+};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufWriter, Write};
 
@@ -21,6 +23,12 @@ pub(super) const OPS: [&str; 7] = [
     "disasm",
     "strings",
 ];
+
+/// The recovered image, and the decompiler that writes its text when it is not the built-in one.
+struct Session {
+    image: OnDemandDecompiler,
+    engine: Option<super::zword::Zword>,
+}
 
 pub(super) fn run(bytes: &[u8], cli: &Cli) -> Result<(), CliError> {
     let mut session = open(bytes, cli)?;
@@ -55,16 +63,24 @@ pub(super) fn run_once(
     }
 }
 
-fn open(bytes: &[u8], cli: &Cli) -> Result<OnDemandDecompiler, CliError> {
-    OnDemandDecompiler::open(
-        bytes,
-        &decompiler_options(cli, bytes)?,
-        cli.decompile_cache.as_deref(),
-    )
-    .map_err(decompile_error)
+fn open(bytes: &[u8], cli: &Cli) -> Result<Session, CliError> {
+    let options = decompiler_options(cli, bytes)?;
+    let image = OnDemandDecompiler::open(bytes, &options, cli.decompile_cache.as_deref())
+        .map_err(decompile_error)?;
+    let mut engine = super::open_zword(cli)?;
+    if let Some(engine) = &mut engine {
+        image
+            .open_external(engine, bytes, options.arch.as_deref())
+            .map_err(decompile_error)?;
+    }
+    Ok(Session { image, engine })
 }
 
-fn ready(session: &OnDemandDecompiler) -> Value {
+fn ready(session: &Session) -> Value {
+    let Session {
+        image: session,
+        engine,
+    } = session;
     let mut ready = json!({
         "type": "ready",
         "schema": QUERY_SCHEMA,
@@ -75,6 +91,9 @@ fn ready(session: &OnDemandDecompiler) -> Value {
         "resolved_api_hashes": session.resolved_api_hashes(),
         "ops": OPS,
     });
+    if let Some(engine) = engine {
+        ready["engine"] = json!(engine.name());
+    }
     if !session.triage().is_empty() {
         ready["triage"] = json!(session.triage());
     }
@@ -84,12 +103,16 @@ fn ready(session: &OnDemandDecompiler) -> Value {
 /// Answer one request with one record. Returns the error message when the record written is an
 /// `error` record (the session goes on; a one-shot `--query` exits non-zero).
 fn answer(
-    session: &mut OnDemandDecompiler,
+    session: &mut Session,
     bytes: &[u8],
     request: &Value,
     cli: &Cli,
     out: &mut impl Write,
 ) -> Result<Option<String>, CliError> {
+    let Session {
+        image: session,
+        engine,
+    } = session;
     let op = request["op"].as_str().unwrap_or("decompile");
     let address = request["address"]
         .as_u64()
@@ -121,7 +144,10 @@ fn answer(
     let address = address.unwrap_or_default();
     let mut record = match op {
         "decompile" => {
-            let record = session.decompile(address).map_err(decompile_error)?;
+            let record = match engine {
+                Some(engine) => session.decompile_external(engine, address),
+                None => session.decompile(address).map_err(decompile_error)?,
+            };
             write_batch_event(out, BatchEvent::Function(Box::new(record)), cli.timing)
                 .map_err(decompile_error)?;
             return Ok(None);

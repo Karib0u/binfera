@@ -145,6 +145,7 @@ export default function App() {
       {a && <div style={{ display: landing || tree ? "none" : "contents" }}><Workspace key={run} a={a} run={run} active={!landing} initial={initial} onNew={showNew} onFile={(f) => start(f)}
         onCompare={() => { compare.setA(currentFile.current); compare.setB(null); showNew(); }}
         onAnalyzeAgain={NATIVE ? undefined : () => { if (currentFile.current) start(currentFile.current, a.demo, true, currentRaw.current, true); }}
+        onDecompilerChange={NATIVE ? () => { if (currentFile.current) start(currentFile.current, a.demo, true, currentRaw.current); } : undefined}
         onShellcodeChange={raw => { if (currentFile.current) start(currentFile.current, a.demo, true, raw); }} /></div>}
       {(!a || landing) && !tree && (
         <Landing folder={folder} onFolder={(f) => { setFolder(f); setTree(true); }} onFolderBack={() => setTree(true)} onFile={(f, demo, place) => { if (place) linked.current = place; start(f, demo); }} error={error} link={note} compare={compare}

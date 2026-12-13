@@ -2,7 +2,10 @@
 //!
 //! Selection, sharding, supporting callees and bounded retries live here so native,
 //! WebAssembly and language bindings can use the same policy. The caller owns output.
-use super::{Decompilation, DecompilationTimings, DecompileError, DecompilerSession};
+use super::{
+    external, Decompilation, DecompilationTimings, DecompileError, DecompilerSession,
+    ExternalDecompiler,
+};
 use crate::api::Format;
 use crate::extract::recovery::Analysis;
 use crate::packing::Packing;
@@ -65,6 +68,9 @@ pub enum BatchEvent {
         resolved_api_hashes: Vec<super::ResolvedApiHash>,
         #[serde(skip_serializing_if = "Option::is_none")]
         arch: Option<String>,
+        /// The external decompiler that wrote the text; absent for the built-in one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        engine: Option<String>,
         warnings: Vec<String>,
         packed: Option<Packing>,
         /// Seed kinds and unwind fragments, only with [`BatchOptions::evidence`].
@@ -151,7 +157,35 @@ pub fn decompile_all_with_signature_jobs(
     signature_jobs: Jobs,
     emit: impl FnMut(BatchEvent) -> Result<(), DecompileError>,
 ) -> Result<(), DecompileError> {
-    decompile_all_impl(bytes, options, Recovery::InProcess, signature_jobs, emit).map(|_| ())
+    decompile_all_impl(
+        bytes,
+        options,
+        Recovery::InProcess,
+        signature_jobs,
+        None,
+        emit,
+    )
+    .map(|_| ())
+}
+
+/// [`decompile_all`] with the text from `engine`. Recovery, names, listings and graphs are the
+/// same; managed and data-only images have no native text, so they never reach the engine.
+pub fn decompile_all_external(
+    bytes: &[u8],
+    options: &BatchOptions,
+    signature_jobs: Jobs,
+    engine: &mut dyn ExternalDecompiler,
+    emit: impl FnMut(BatchEvent) -> Result<(), DecompileError>,
+) -> Result<(), DecompileError> {
+    decompile_all_impl(
+        bytes,
+        options,
+        Recovery::InProcess,
+        signature_jobs,
+        Some(engine),
+        emit,
+    )
+    .map(|_| ())
 }
 
 /// Use the invocation-local recovery snapshot created by `prepare_decompile_all`.
@@ -163,7 +197,15 @@ pub fn decompile_all_cached(
     path: &Path,
     emit: impl FnMut(BatchEvent) -> Result<(), DecompileError>,
 ) -> Result<(), DecompileError> {
-    decompile_all_impl(bytes, options, Recovery::Cached(path), Jobs::SERIAL, emit).map(|_| ())
+    decompile_all_impl(
+        bytes,
+        options,
+        Recovery::Cached(path),
+        Jobs::SERIAL,
+        None,
+        emit,
+    )
+    .map(|_| ())
 }
 
 /// Write a recovery snapshot when there is enough native work for multiple processes.
@@ -186,6 +228,7 @@ pub fn decompile_all_or_prepare_workers(
             min_functions,
         },
         signature_jobs,
+        None,
         emit,
     )
 }
@@ -205,6 +248,7 @@ fn decompile_all_impl(
     options: &BatchOptions,
     recovery: Recovery<'_>,
     signature_jobs: Jobs,
+    mut engine: Option<&mut dyn ExternalDecompiler>,
     mut emit: impl FnMut(BatchEvent) -> Result<(), DecompileError>,
 ) -> Result<Option<(usize, Profiles)>, DecompileError> {
     let repaired = crate::extract::elf::without_corrupt_section_headers(bytes);
@@ -262,6 +306,9 @@ fn decompile_all_impl(
         }
     };
     session.set_limits(options.limits)?;
+    if let Some(engine) = engine.as_deref_mut() {
+        external::open(engine, bytes, options.arch.as_deref(), &analysis.image)?;
+    }
     let functions = selection::listed_functions(&analysis, &rejected, &session);
     let addresses: Vec<u64> = functions.iter().copied().collect();
     let weights: Vec<u32> = addresses
@@ -314,6 +361,7 @@ fn decompile_all_impl(
         resolved: session.resolved_imports().clone(),
         resolved_api_hashes: session.resolved_api_hashes().to_vec(),
         arch: Some(arch_name.into()),
+        engine: engine.as_deref().map(|engine| engine.name().to_owned()),
         warnings: session.warnings().to_vec(),
         packed,
         evidence: options.evidence.then(|| {
@@ -340,6 +388,13 @@ fn decompile_all_impl(
         }
         _ => VecDeque::new(),
     };
+    if let Some(engine) = engine.as_deref_mut() {
+        let requests: Vec<u64> = queue
+            .iter()
+            .map(|address| address.wrapping_sub(analysis.image.load_bias))
+            .collect();
+        engine.queue(&requests).map_err(DecompileError::External)?;
+    }
     let mut settled = false;
     let references = graph::reference_index(&analysis);
     let mut extras = 0usize;
@@ -369,7 +424,10 @@ fn decompile_all_impl(
         if resource_retry {
             session.set_resource_retry_limits();
         }
-        let mut decompiled = session.decompile_function(address);
+        let mut decompiled = match engine.as_deref_mut() {
+            Some(engine) => session.decompile_external(engine, &analysis, address),
+            None => session.decompile_function(address),
+        };
         let poisoned = matches!(&decompiled, Err(crate::decompiler::DecompileError::Native { message, .. })
             if message.contains("session failed previously"));
         if poisoned && rebuilds < MAX_REBUILDS && rebuild_time < REBUILD_BUDGET {
@@ -432,6 +490,7 @@ fn decompile_all_impl(
                 ..Default::default()
             },
             decompiled,
+            engine.is_none(),
         );
         emit(BatchEvent::Function(Box::new(record)))?;
     }
@@ -452,6 +511,9 @@ fn function_record(
     references: &BTreeMap<u64, Vec<u64>>,
     record: BatchFunction,
     decompiled: Result<Decompilation, DecompileError>,
+    // The built-in decompiler names every instruction behind its text, so code no line names is
+    // not this function's. Another engine may name one instruction a line, which proves nothing.
+    every_instruction_mapped: bool,
 ) -> BatchFunction {
     let address = record.address;
     // Instruction listing in address order, as [address, hex bytes, text]; see `shown_blocks`
@@ -460,6 +522,7 @@ fn function_record(
         .as_ref()
         .map(|r| r.line_addresses.iter().flatten().copied().collect())
         .unwrap_or_default();
+    let unknown = BTreeSet::new();
     let labels = session.function_labels(address);
     let mut listing: Vec<_> =
         if record.extra == Some(true) || !analysis.functions.contains_key(&address) {
@@ -473,7 +536,11 @@ fn function_record(
                 .map(|function| {
                     listings::shown_blocks(
                         function,
-                        &used,
+                        if every_instruction_mapped {
+                            &used
+                        } else {
+                            &unknown
+                        },
                         |block| block == address || labels.contains_key(&block),
                         |block| block != address && analysis.functions.contains_key(&block),
                     )

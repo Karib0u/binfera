@@ -28,8 +28,9 @@ use crate::target::{Abi, Compiler, TargetProfile};
 
 mod batch;
 pub use batch::{
-    decompile_all, decompile_all_with_signature_jobs, BatchEvent, BatchFunction, BatchOptions,
-    FunctionGraph, GraphBlock, GraphEdge, GraphEdgeKind, InstructionRow, Reference, RetryPolicy,
+    decompile_all, decompile_all_external, decompile_all_with_signature_jobs, BatchEvent,
+    BatchFunction, BatchOptions, FunctionGraph, GraphBlock, GraphEdge, GraphEdgeKind,
+    InstructionRow, Reference, RetryPolicy,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use batch::{
@@ -45,6 +46,8 @@ mod conventions;
 pub(crate) mod ctypes;
 mod data_symbols;
 mod effects;
+mod external;
+pub use external::{ExternalDecompiler, ExternalFunction, ExternalLine};
 mod go_stack;
 mod go_strings;
 mod golang_flow;
@@ -89,6 +92,9 @@ pub enum DecompileError {
     Initialization(String),
     #[error("decompiling function {address:#x}: {message}")]
     Native { address: u64, message: String },
+    /// Another decompiler could not be run, or refused the image or function.
+    #[error("{0}")]
+    External(String),
     /// Recovery refused the image ([`recovery::RecoveryError::TooLarge`]).
     #[error("{0}")]
     TooLarge(String),
