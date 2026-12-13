@@ -300,13 +300,44 @@ mod native {
 
         // Keep vendored sources byte-identical. Apply the documented integration
         // hooks only to build-directory copies, failing if the pinned text drifts.
+        // A header is shared by every translation unit, and a quoted include is found next to
+        // the file that includes it first, so a patched header reaches every unit (and keeps
+        // one definition of each template) only if they are all compiled from one copy.
+        let ghidra = out.join("ghidra");
+        fs::create_dir_all(&ghidra).unwrap();
+        for entry in fs::read_dir(&source).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+            if !(name.ends_with(".hh") || name.ends_with(".h")) {
+                continue;
+            }
+            if name == "rangemap.hh" {
+                let mut code = fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
+                // `erase` merges the sub-ranges either side of a removed record's last
+                // address unless another record ends there or starts just after it. It
+                // looked only at the first sub-range after that address, which can belong to
+                // a record that merely continues through it; a second record starting there
+                // was then extended back over the removed range. The global scope's symbols
+                // come and go with each request, so lookups below such a symbol then found
+                // it (`CONCAT22(DAT_18016a662,DAT_18016a662)` in ntdll) depending on which
+                // functions an earlier request had decompiled. Check every sub-range there.
+                replace(
+                    &mut code,
+                    "  if (low != tree.end()) {\n    if ((*low).a-1 == b)\n      rightsew = false;\n  }",
+                    "  for(typename std::multiset<AddrRange>::iterator next=low;(next!=tree.end())&&((*next).first==(*low).first);++next) {\n    if ((*next).a-1 == b) {\n      rightsew = false;\n      break;\n    }\n  }",
+                );
+                fs::write(ghidra.join(&name), code).unwrap();
+            } else {
+                fs::copy(&path, ghidra.join(&name)).unwrap();
+            }
+        }
         let mut native = cxx_build::bridge("src/lib.rs");
         native
             .cpp(true)
             .std("c++14")
             .opt_level(2)
             .warnings(false)
-            .include(&source)
+            .include(&ghidra)
             .include("native")
             .include(&out)
             .file("native/bridge.cc");
@@ -602,13 +633,13 @@ mod native {
                     replace(&mut code, &needle, &format!("{needle}\n  binfera_check();"));
                 }
             }
+            let copy = ghidra.join(format!("{name}.cc"));
             if code != original {
-                let patched = out.join(format!("{name}.cc"));
-                fs::write(&patched, format!("#include \"hooks.hh\"\n{code}")).unwrap();
-                native.file(patched);
+                fs::write(&copy, format!("#include \"hooks.hh\"\n{code}")).unwrap();
             } else {
-                native.file(path);
+                fs::copy(&path, &copy).unwrap();
             }
+            native.file(copy);
         }
         native.compile("capa_ghidra");
         // On Windows libz-sys links the zlib it built; elsewhere the system zlib is used.
