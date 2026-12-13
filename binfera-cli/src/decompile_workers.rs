@@ -69,11 +69,12 @@ struct WorkerMessage {
     raw: String,
 }
 
-/// Run at most `jobs` processes, starting the next task as soon as a slot is free.
+/// Run at most `jobs` processes, starting the next task as soon as a slot is free. `on_event`
+/// receives each worker's records with the worker's index, and can queue more commands.
 fn run_stage(
     commands: Vec<Command>,
     jobs: usize,
-    mut on_event: impl FnMut(WorkerMessage) -> Result<(), CliError>,
+    mut on_event: impl FnMut(usize, WorkerMessage, &mut VecDeque<Command>) -> Result<(), CliError>,
 ) -> Result<(), CliError> {
     let mut pending: VecDeque<_> = commands.into_iter().collect();
     let mut workers = Workers(Vec::new());
@@ -122,10 +123,8 @@ fn run_stage(
                 let _ = sender.send((id, None));
             }));
         }
-        if pending.is_empty() {
-            sender.take();
-        }
         if active == 0 {
+            sender.take();
             break;
         }
         let (id, record) = receiver.recv().map_err(error)?;
@@ -134,7 +133,7 @@ fn run_stage(
             if message.header.kind == "done" {
                 done.insert(id);
             }
-            on_event(message)?;
+            on_event(id, message, &mut pending)?;
         } else {
             let status = workers.0[id].wait().map_err(error)?;
             if !status.success() || !done.contains(&id) {
@@ -226,7 +225,7 @@ pub(super) fn run(
         }
         command
     };
-    let shards = (0..jobs)
+    let shards: Vec<Command> = (0..jobs)
         .map(|shard| {
             let mut worker = command();
             worker
@@ -236,13 +235,32 @@ pub(super) fn run(
             worker
         })
         .collect();
+    let shard_count = shards.len();
+    // The retry cap applies to the image, independently of its shard count.
+    const MAX_RETRIES: usize = 16;
+    let retry = !cli.no_resource_retry;
+    // A function that hit a resource limit is retried by a worker of its own as soon as a slot is
+    // free, rather than after every shard: one retry can take longer than the rest of the batch.
+    let retry_worker = |addresses: &mut BTreeSet<u64>| {
+        let mut worker = command();
+        for address in std::mem::take(addresses) {
+            worker
+                .arg("--decompile-retry")
+                .arg(format!("0x{address:x}"));
+        }
+        worker
+    };
     let mut start: Option<Value> = None;
     let mut warnings = BTreeSet::new();
     let mut seen = BTreeSet::new();
     let mut failed: BTreeMap<u64, String> = BTreeMap::new();
     let mut deferred = BTreeSet::new();
-    run_stage(shards, jobs, |message| {
+    let mut unscheduled = BTreeSet::new();
+    let (mut shards_done, mut retry_workers) = (0, 0);
+    run_stage(shards, jobs, |worker, message, queue| {
+        let from_shard = worker < shard_count;
         match message.header.kind.as_str() {
+            "start" if !from_shard => {}
             "start" => {
                 let mut event: Value = serde_json::from_str(&message.raw).map_err(error)?;
                 if let Some(previous) = &start {
@@ -269,13 +287,23 @@ pub(super) fn run(
                 if seen.contains(&address) {
                     return Ok(());
                 }
-                if message.header.retry_pending {
+                if !from_shard {
+                    // A retry's record replaces the deferred one.
+                    if !message.header.retry_pending {
+                        seen.insert(address);
+                    }
+                    emit_raw(out, &message.raw)?;
+                } else if message.header.retry_pending {
                     // Different shards can discover the same supporting callee.
                     if deferred.insert(address) {
                         emit_raw(out, &message.raw)?;
+                        if retry && deferred.len() <= MAX_RETRIES {
+                            unscheduled.insert(address);
+                        }
                     }
                 } else if message.header.text.is_some() && message.header.error.is_none() {
                     deferred.remove(&address);
+                    unscheduled.remove(&address);
                     failed.remove(&address);
                     seen.insert(address);
                     emit_raw(out, &message.raw)?;
@@ -289,55 +317,32 @@ pub(super) fn run(
                 if let Some(items) = event["warnings"].as_array() {
                     warnings.extend(items.iter().filter_map(Value::as_str).map(str::to_owned));
                 }
+                if from_shard {
+                    shards_done += 1;
+                    if shards_done == shard_count {
+                        // Every ordinary attempt is in: report the failures nothing will retry.
+                        for (address, raw) in std::mem::take(&mut failed) {
+                            if !deferred.contains(&address) {
+                                emit_raw(out, &raw)?;
+                            }
+                        }
+                        emit(out, &serde_json::json!({"type":"settled"}))?;
+                    }
+                } else {
+                    retry_workers -= 1;
+                }
             }
             _ => return Err(error("unexpected worker event")),
+        }
+        // A slot is free once a shard has finished and is not already given to a retry.
+        if !unscheduled.is_empty() && shards_done > retry_workers {
+            retry_workers += 1;
+            queue.push_back(retry_worker(&mut unscheduled));
         }
         Ok(())
     })?;
     if start.is_none() {
         return Err(error("decompiler workers emitted no inventory"));
-    }
-    for (address, raw) in failed {
-        if !deferred.contains(&address) {
-            emit_raw(out, &raw)?;
-        }
-    }
-    emit(out, &serde_json::json!({"type":"settled"}))?;
-    if !cli.no_resource_retry && !deferred.is_empty() {
-        // The retry cap applies to the image, independently of its shard count.
-        const MAX_RETRIES: usize = 16;
-        let retry_workers = jobs.min(deferred.len()).min(MAX_RETRIES);
-        let mut retries: Vec<_> = (0..retry_workers).map(|_| command()).collect();
-        for (index, address) in deferred.into_iter().take(MAX_RETRIES).enumerate() {
-            retries[index % retry_workers]
-                .arg("--decompile-retry")
-                .arg(format!("0x{address:x}"));
-        }
-        run_stage(retries, jobs, |message| {
-            match message.header.kind.as_str() {
-                "start" | "settled" => {}
-                "function" => {
-                    let address = message
-                        .header
-                        .address
-                        .ok_or_else(|| error("worker function has no address"))?;
-                    if !seen.contains(&address) {
-                        if !message.header.retry_pending {
-                            seen.insert(address);
-                        }
-                        emit_raw(out, &message.raw)?;
-                    }
-                }
-                "done" => {
-                    let event: Value = serde_json::from_str(&message.raw).map_err(error)?;
-                    if let Some(items) = event["warnings"].as_array() {
-                        warnings.extend(items.iter().filter_map(Value::as_str).map(str::to_owned));
-                    }
-                }
-                _ => return Err(error("unexpected retry worker event")),
-            }
-            Ok(())
-        })?;
     }
     emit(
         out,
