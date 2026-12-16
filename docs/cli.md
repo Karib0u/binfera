@@ -1,3 +1,7 @@
+---
+description: "Use the binfera command-line tool to decompile functions, report capa capabilities and diff binaries, with JSON output and exit codes for shell scripts and CI."
+---
+
 # Command line
 
 `binfera` is a plain command-line tool: no server, no network. Output is JSON with `-j`, and the exit status says what happened, so it fits a shell script or a CI job. For the AI agent server, see [Binfera MCP server](mcp.md).

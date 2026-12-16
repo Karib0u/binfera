@@ -1,3 +1,7 @@
+---
+description: "Binfera embeds Ghidra's C++ decompiler and SLEIGH specs with no JVM or Python: supported formats, architectures, calling conventions, library names and limits."
+---
+
 # Decompiler
 
 Binfera embeds Ghidra's C++ decompiler and its SLEIGH processor specs, pinned to **Ghidra 12.1.4**. There is no JVM, no Python, no network access and no commercial engine. Binfera's own Rust code loads the file, finds the functions and supplies names and types; Ghidra turns each function into C.

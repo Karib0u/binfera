@@ -1,3 +1,7 @@
+---
+description: "How Binfera resolves Windows API hashes offline during x86 and x64 decompilation, from grouped resolver calls to typed API slots in the listing."
+---
+
 # Offline API hash resolution
 
 Binfera can identify APIs hidden behind hash constants during x86 and x64 decompilation. The analysis uses the native recovery's instruction blocks. It groups nearby function constants, referenced aligned tables and calls with the same resolver target and argument position. A function or table needs three distinct core APIs with distinct values under one variant. Verified export-directory traversal or an indirect transfer through the resolver's return register can reduce that to two. Weak algorithms and masked variants need four. A single hash never produces a finding.

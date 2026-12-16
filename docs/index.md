@@ -1,3 +1,8 @@
+---
+title: "Binfera: open-source decompiler and binary analysis for PE, ELF and Mach-O"
+description: "Free, open-source decompiler and binary analysis: decompiled C, capa capabilities, malware family matching and binary diffs for PE, ELF and Mach-O, run locally."
+---
+
 # Binfera
 
 **See what a binary does.** Binfera shows decompiled C, the capabilities a file implements mapped onto its code, offline code origin (malware family and library matching), and what changed between two builds, for Windows, Linux and macOS executables. Analysis runs on your machine: in a browser tab, a desktop app, the command line, or through your AI agent.

@@ -43,6 +43,7 @@ nav = [
 ]
 
 [project.theme]
+custom_dir = "docs-overrides"
 language = "en"
 logo = "images/mark.png"
 favicon = "images/mark.png"

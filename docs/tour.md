@@ -1,3 +1,7 @@
+---
+description: "A tour of Binfera on the WannaCry sample: overview, capabilities on the code, decompiled C, call graph, hex, strings, imports, archives and binary comparison."
+---
+
 # Tour
 
 What Binfera looks like on a real sample. Every picture on this page is the WannaCry demo from the [landing page](https://binfera.io), so you can open it and follow along in your own browser.
