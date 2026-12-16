@@ -1,16 +1,16 @@
 :root {
-  --bg: #fafaf9; --panel: #ffffff; --line: #e7e5e4; --text: #1c1917; --muted: #78716c;
-  --accent: #1c1917; --soft: #f5f5f4; --hover: #f5f5f4; --on: #eeeceb;
+  --bg: #fafafa; --panel: #ffffff; --line: #e4e4e7; --text: #18181b; --muted: #71717a;
+  --accent: #18181b; --soft: #f4f4f5; --hover: #f4f4f5; --on: #ececee;
   --err: #b91c1c; --warn: #a16207;
-  --c-com: #78716c; --c-str: #15803d; --c-num: #b45309; --c-kw: #4338ca;
-  --c-type: #0f766e; --c-var: #be185d; --c-glob: #7c3aed; --c-fn: #1d4ed8; --c-op: #78716c;
+  --c-com: #71717a; --c-str: #15803d; --c-num: #b45309; --c-kw: #4338ca;
+  --c-type: #0f766e; --c-var: #be185d; --c-glob: #7c3aed; --c-fn: #1d4ed8; --c-op: #71717a;
   --tok: color-mix(in srgb, #eab308 38%, transparent);
   --cap-bg: color-mix(in srgb, var(--c-kw) 11%, var(--panel)); --cap-fg: var(--c-kw);
-  --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
-  --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif;
-  --brand: #d9480f; --on-brand: #ffffff;
+  --mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --sans: "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --brand: #c2410c; --on-brand: #ffffff;
   --cool: #cfe3dc; --hot: #f0a36b;
-  --o-family: #dc2626; --o-shared: #a8a29e; --o-unique: #57534e; --o-trusted: #0d9488;
+  --o-family: #dc2626; --o-shared: #a1a1aa; --o-unique: #52525b; --o-trusted: #0d9488;
   color-scheme: light dark;
 }
 /* Dark follows the system until the person picks one; a pick wins over the system. */
@@ -18,25 +18,25 @@
 :root[data-theme="dark"] { color-scheme: dark; }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #0c0a09; --panel: #141211; --line: #292524; --text: #f5f5f4; --muted: #a8a29e;
-    --accent: #f5f5f4; --soft: #1c1917; --hover: #1c1917; --on: #262321;
+    --bg: #09090b; --panel: #131317; --line: #27272a; --text: #fafafa; --muted: #a1a1aa;
+    --accent: #fafafa; --soft: #18181b; --hover: #18181b; --on: #232327;
     --err: #f87171; --warn: #facc15;
-    --c-com: #a8a29e; --c-str: #86efac; --c-num: #fdba74; --c-kw: #a5b4fc;
-    --c-type: #5eead4; --c-var: #f9a8d4; --c-glob: #c4b5fd; --c-fn: #7dd3fc; --c-op: #a8a29e;
-    --brand: #ff7a33; --on-brand: #1c0d05;
+    --c-com: #a1a1aa; --c-str: #86efac; --c-num: #fdba74; --c-kw: #a5b4fc;
+    --c-type: #5eead4; --c-var: #f9a8d4; --c-glob: #c4b5fd; --c-fn: #7dd3fc; --c-op: #a1a1aa;
+    --brand: #f97316; --on-brand: #1c0d05;
     --cool: #1f3b36; --hot: #c2571a;
-    --o-family: #f87171; --o-shared: #78716c; --o-unique: #d6d3d1; --o-trusted: #2dd4bf;
+    --o-family: #f87171; --o-shared: #71717a; --o-unique: #d4d4d8; --o-trusted: #2dd4bf;
   }
 }
 :root[data-theme="dark"] {
-  --bg: #0c0a09; --panel: #141211; --line: #292524; --text: #f5f5f4; --muted: #a8a29e;
-  --accent: #f5f5f4; --soft: #1c1917; --hover: #1c1917; --on: #262321;
+  --bg: #09090b; --panel: #131317; --line: #27272a; --text: #fafafa; --muted: #a1a1aa;
+  --accent: #fafafa; --soft: #18181b; --hover: #18181b; --on: #232327;
   --err: #f87171; --warn: #facc15;
-  --c-com: #a8a29e; --c-str: #86efac; --c-num: #fdba74; --c-kw: #a5b4fc;
-  --c-type: #5eead4; --c-var: #f9a8d4; --c-glob: #c4b5fd; --c-fn: #7dd3fc; --c-op: #a8a29e;
-  --brand: #ff7a33; --on-brand: #1c0d05;
+  --c-com: #a1a1aa; --c-str: #86efac; --c-num: #fdba74; --c-kw: #a5b4fc;
+  --c-type: #5eead4; --c-var: #f9a8d4; --c-glob: #c4b5fd; --c-fn: #7dd3fc; --c-op: #a1a1aa;
+  --brand: #f97316; --on-brand: #1c0d05;
   --cool: #1f3b36; --hot: #c2571a;
-  --o-family: #f87171; --o-shared: #78716c; --o-unique: #d6d3d1; --o-trusted: #2dd4bf;
+  --o-family: #f87171; --o-shared: #71717a; --o-unique: #d4d4d8; --o-trusted: #2dd4bf;
 }
 /* Design tokens: sizes, corners, elevation, layers and colour roles. See ui.css for how controls use them. */
 :root {
@@ -2091,3 +2091,7 @@ button.fv-finding:hover { background: var(--hover); }
 .packs-actions button:hover:not(:disabled) { border-color: var(--muted); }
 .sheet .packs { padding: 0 8px 8px; }
 .sheet .packs-actions button { min-height: 44px; }
+/* JetBrains Mono draws != and -> as single glyphs through contextual alternates. Analysts read every
+   character, so they stay off on every element. !important because the font shorthand, which most mono
+   rules use, resets font-variant-ligatures to normal on the element it is declared on. */
+*, *::before, *::after { font-variant-ligatures: no-contextual !important; }

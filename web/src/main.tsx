@@ -1,6 +1,8 @@
 import { Component, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
+import "@fontsource-variable/inter";
+import "@fontsource-variable/jetbrains-mono";
 import "./styles.css";
 import { applyTheme, storedTheme } from "./theme";
 import { installNativeDrop, installZoom } from "./project/client";

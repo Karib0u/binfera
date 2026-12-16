@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTheme } from "./theme";
 
 const REPO = "https://github.com/Karib0u/binfera";
@@ -16,28 +16,60 @@ const FEATURES = [
     text: "Every string links to the functions using it, with library strings filtered out. Open any bytes in hex beside the code, or analyze embedded executables and overlays in one click." },
 ];
 
-/** What the product does: a feature list driving one large screenshot; on small screens, each feature above its own. */
+/**
+ * What the product does. On wide screens the features scroll past on the left while one sticky
+ * screenshot on the right follows the feature in the middle of the screen; on small screens each
+ * feature sits above its own screenshot.
+ */
 export default function LandingTour() {
   const [shown, setShown] = useState(0);
+  const steps = useRef<(HTMLLIElement | null)[]>([]);
   // Each screenshot exists in both themes, so the app in the picture matches the page around it.
   const [theme] = useTheme();
   const suffix = theme === "dark" ? "-dark" : "";
+
+  // The step crossing the middle of the screen is the one shown.
+  useEffect(() => {
+    if (typeof IntersectionObserver !== "function") return;
+    const io = new IntersectionObserver((entries) => {
+      for (const e of entries) if (e.isIntersecting) setShown(Number((e.target as HTMLElement).dataset.i));
+    }, { rootMargin: "-45% 0px -45% 0px" });
+    steps.current.forEach((el) => el && io.observe(el));
+    return () => io.disconnect();
+  }, []);
+
+  const go = (i: number) => {
+    setShown(i);
+    const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    steps.current[i]?.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "center" });
+  };
+
   return (
     <section className="lp-section" id="lp-features" aria-labelledby="lp-tour-title">
       <div className="lp-head">
-        <h2 id="lp-tour-title">Built for the <span className="lp-o">first hours</span> with an unknown file</h2>
+        <h2 id="lp-tour-title">Built for the <span className="lp-o">first hours</span>. <span className="lp-dim">With an unknown file.</span></h2>
         <p>What is it, what does it do, and what changed.</p>
       </div>
-      <div className="lp-tour">
-        {FEATURES.map((f, i) => (
-          <div key={f.image} className={"lp-feat" + (i === shown ? " on" : "")}>
-            <button type="button" aria-pressed={i === shown} onClick={() => setShown(i)}>
-              <h3>{f.title}{f.badge && <em>{f.badge}</em>}</h3>
-              <p>{f.text}</p>
-            </button>
-            <figure><img src={`/landing/${f.image}${suffix}.webp`} width="1600" height="903" loading="lazy" alt={f.alt} /></figure>
+      <div className="lp-scrolly">
+        <ol className="lp-steps">
+          {FEATURES.map((f, i) => (
+            <li key={f.image} ref={(el) => { steps.current[i] = el; }} data-i={i} className={"lp-step" + (i === shown ? " on" : "")}>
+              <button type="button" aria-current={i === shown} onClick={() => go(i)}>
+                <span className="lp-step-n" aria-hidden>{String(i + 1).padStart(2, "0")}</span>
+                <h3>{f.title}{f.badge && <em>{f.badge}</em>}</h3>
+                <p>{f.text}</p>
+              </button>
+              <figure className="lp-step-shot"><img src={`/landing/${f.image}${suffix}.webp`} width="1600" height="903" loading="lazy" alt={f.alt} /></figure>
+            </li>
+          ))}
+        </ol>
+        <div className="lp-tourshot" aria-hidden>
+          <div className="lp-tourshot-frame">
+            {FEATURES.map((f, i) => (
+              <img key={f.image} className={i === shown ? "on" : undefined} src={`/landing/${f.image}${suffix}.webp`} width="1600" height="903" loading="lazy" alt="" />
+            ))}
           </div>
-        ))}
+        </div>
       </div>
 
       <div className="lp-also">
