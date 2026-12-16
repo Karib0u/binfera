@@ -16,33 +16,39 @@ const FEATURES = [
     text: "Every string links to the functions using it, with library strings filtered out. Open any bytes in hex beside the code, or analyze embedded executables and overlays in one click." },
 ];
 
+/** How long each feature stays up before the next, while nobody has picked one. */
+const STEP_MS = 6500;
+
 /**
- * What the product does. On wide screens the features scroll past on the left while one sticky
- * screenshot on the right follows the feature in the middle of the screen; on small screens each
+ * What the product does: a compact list where the current feature opens with its text and a thin
+ * progress line, and one screenshot beside it follows. It moves on by itself while the section is in
+ * view, pauses while pointed at, and stops once someone picks a feature. On small screens each
  * feature sits above its own screenshot.
  */
 export default function LandingTour() {
   const [shown, setShown] = useState(0);
-  const steps = useRef<(HTMLLIElement | null)[]>([]);
+  const [picked, setPicked] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const [inView, setInView] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
   // Each screenshot exists in both themes, so the app in the picture matches the page around it.
   const [theme] = useTheme();
   const suffix = theme === "dark" ? "-dark" : "";
 
-  // The step crossing the middle of the screen is the one shown.
   useEffect(() => {
-    if (typeof IntersectionObserver !== "function") return;
-    const io = new IntersectionObserver((entries) => {
-      for (const e of entries) if (e.isIntersecting) setShown(Number((e.target as HTMLElement).dataset.i));
-    }, { rootMargin: "-45% 0px -45% 0px" });
-    steps.current.forEach((el) => el && io.observe(el));
+    const el = root.current;
+    if (!el || typeof IntersectionObserver !== "function") return;
+    const io = new IntersectionObserver(([e]) => setInView(e.isIntersecting), { threshold: 0.4 });
+    io.observe(el);
     return () => io.disconnect();
   }, []);
 
-  const go = (i: number) => {
-    setShown(i);
-    const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    steps.current[i]?.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "center" });
-  };
+  const auto = inView && !picked && !paused && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+  useEffect(() => {
+    if (!auto) return;
+    const t = window.setTimeout(() => setShown((n) => (n + 1) % FEATURES.length), STEP_MS);
+    return () => clearTimeout(t);
+  }, [auto, shown]);
 
   return (
     <section className="lp-section" id="lp-features" aria-labelledby="lp-tour-title">
@@ -50,14 +56,14 @@ export default function LandingTour() {
         <h2 id="lp-tour-title">Built for the <span className="lp-o">first hours</span>. <span className="lp-dim">With an unknown file.</span></h2>
         <p>What is it, what does it do, and what changed.</p>
       </div>
-      <div className="lp-scrolly">
+      <div ref={root} className="lp-tabs2" onPointerEnter={() => setPaused(true)} onPointerLeave={() => setPaused(false)}>
         <ol className="lp-steps">
           {FEATURES.map((f, i) => (
-            <li key={f.image} ref={(el) => { steps.current[i] = el; }} data-i={i} className={"lp-step" + (i === shown ? " on" : "")}>
-              <button type="button" aria-current={i === shown} onClick={() => go(i)}>
-                <span className="lp-step-n" aria-hidden>{String(i + 1).padStart(2, "0")}</span>
+            <li key={f.image} className={"lp-step" + (i === shown ? " on" : "")}>
+              <button type="button" aria-expanded={i === shown} onClick={() => { setPicked(true); setShown(i); }}>
                 <h3>{f.title}{f.badge && <em>{f.badge}</em>}</h3>
-                <p>{f.text}</p>
+                <span className="lp-step-body"><p>{f.text}</p></span>
+                {i === shown && auto && <i key={shown} className="lp-step-progress" style={{ animationDuration: `${STEP_MS}ms` }} aria-hidden />}
               </button>
               <figure className="lp-step-shot"><img src={`/landing/${f.image}${suffix}.webp`} width="1600" height="903" loading="lazy" alt={f.alt} /></figure>
             </li>

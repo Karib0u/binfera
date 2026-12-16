@@ -397,54 +397,55 @@ html:has(.lp), body:has(.lp) { overflow-x: clip; }
 }
 
 
-/* ── The tour: features scroll by, one sticky screenshot follows ─── */
-.lp-scrolly { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.5fr); gap: 56px; align-items: start; }
-.lp-steps { margin: 0; padding: 0; list-style: none; }
-.lp-step { display: flex; align-items: center; min-height: 52vh; }
-.lp-step:first-child { min-height: 40vh; align-items: flex-start; }
-.lp-step:last-child { min-height: 46vh; }
+/* ── The tour: a compact list, the current feature open, one screenshot beside it ─── */
+.lp-tabs2 { display: grid; grid-template-columns: minmax(0, .82fr) minmax(0, 1.5fr); gap: 48px; align-items: center; }
+.lp-steps { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
 .lp-step button {
-  position: relative; display: block; width: 100%; padding: 4px 0 4px 22px; text-align: left;
-  opacity: .38; transition: opacity .4s ease;
+  position: relative; display: block; width: 100%; overflow: hidden; padding: 14px 18px; border-radius: 12px;
+  text-align: left; transition: background-color .25s ease;
 }
-.lp-step button::before {
-  content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 2px; border-radius: 2px;
-  background: var(--line); transition: background-color .4s ease;
+.lp-step button:hover { background: var(--soft); }
+.lp-step.on button { background: var(--panel); box-shadow: 0 0 0 1px var(--line), 0 10px 30px -18px rgb(0 0 0 / .35); }
+.lp-step h3 { margin: 0 !important; color: var(--muted); font-size: 16px; font-weight: 600; letter-spacing: -.01em; text-transform: none; transition: color .25s; }
+.lp-step.on h3, .lp-step button:hover h3 { color: var(--text); }
+.lp-step h3 em { margin-left: 8px; color: var(--brand); font-size: 12px; font-style: normal; font-weight: 600; letter-spacing: 0; }
+/* The text opens under the title of the current feature only. */
+.lp-step-body { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .35s cubic-bezier(.2, .8, .2, 1); }
+.lp-step-body > p { min-height: 0; overflow: hidden; color: var(--muted); font-size: 14px; line-height: 1.5; text-wrap: pretty; }
+.lp-step.on .lp-step-body { grid-template-rows: 1fr; }
+.lp-step.on .lp-step-body > p { padding-top: 6px; }
+.lp-step-progress {
+  position: absolute; left: 18px; right: 18px; bottom: 0; height: 2px; border-radius: 2px; background: var(--brand);
+  transform-origin: left; animation: lp-step-fill linear both;
 }
-.lp-step.on button { opacity: 1; }
-.lp-step.on button::before { background: var(--brand); }
-.lp-step button:hover { opacity: .75; }
-.lp-step.on button:hover { opacity: 1; }
-.lp-step-n { display: block; margin-bottom: 8px; color: var(--brand); font: 600 12px/1 var(--mono); }
-.lp-step h3 { margin: 0 0 6px !important; color: var(--text); font-size: 21px; font-weight: 600; letter-spacing: -.02em; text-transform: none; }
-.lp-step h3 em { margin-left: 8px; color: var(--brand); font-size: 12.5px; font-style: normal; font-weight: 600; letter-spacing: 0; }
-.lp-step p { max-width: 40ch; color: var(--muted); font-size: 15px; line-height: 1.55; text-wrap: pretty; }
-.lp-step-shot { display: none; margin: 16px 0 0; }
+@keyframes lp-step-fill { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+.lp-step-shot { display: none; margin: 12px 0 0; }
 
-.lp-tourshot { position: sticky; top: max(96px, calc(50vh - 13vw)); }
 .lp-tourshot-frame {
   position: relative; aspect-ratio: 1600 / 903; overflow: hidden; border-radius: 16px; background: var(--panel);
   box-shadow: 0 0 0 1px var(--line), 0 40px 90px -45px rgb(0 0 0 / .55), 0 30px 120px -50px color-mix(in srgb, var(--brand) 35%, transparent);
 }
 .lp-tourshot-frame img {
   position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
-  opacity: 0; transform: translateY(14px) scale(.985); transition: opacity .55s ease, transform .7s cubic-bezier(.2, .8, .2, 1);
+  opacity: 0; transform: scale(.985); transition: opacity .5s ease, transform .6s cubic-bezier(.2, .8, .2, 1);
 }
 .lp-tourshot-frame img.on { opacity: 1; transform: none; }
 
 @media (max-width: 1040px) {
-  .lp-scrolly { display: block; }
+  .lp-tabs2 { display: block; }
   .lp-tourshot { display: none; }
-  .lp-step, .lp-step:first-child, .lp-step:last-child { display: block; min-height: 0; margin-bottom: 40px; }
-  .lp-step button { padding-left: 0; opacity: 1; pointer-events: none; }
-  .lp-step button::before { display: none; }
+  .lp-steps { gap: 28px; }
+  .lp-step button { padding: 0; background: none !important; box-shadow: none !important; pointer-events: none; }
+  .lp-step h3 { color: var(--text); }
+  .lp-step-body { grid-template-rows: 1fr; }
+  .lp-step-body > p { padding-top: 6px; }
+  .lp-step-progress { display: none; }
   .lp-step-shot { display: block; }
   .lp-step-shot img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 12px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .lp-step button, .lp-step button::before, .lp-tourshot-frame img { transition: none; }
+  .lp-step button, .lp-step-body, .lp-tourshot-frame img { transition: none; }
 }
-
 
 /* ── The file box: a segmented switch over one calm drop surface ─── */
 .lp-work {
