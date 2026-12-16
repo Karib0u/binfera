@@ -1,3 +1,4 @@
+import Icon from "../Icon";
 import { packingLabel } from "../packing";
 import CommentEditor from "../views/CommentEditor";
 import { useEffect, useMemo, useReducer, useRef, useState } from "react";
@@ -869,7 +870,7 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
     <div className="m-search">
       <input type="search" enterKeyHint="search" placeholder={`Search ${total || ""} functions`} aria-label="Filter functions" value={q} onChange={(e) => setQ(e.target.value)} />
       <button className={"m-filter" + (activeFilters ? " on" : "")} onClick={() => setFiltersOpen(true)} aria-label="Filter and sort">
-        <svg viewBox="0 0 24 24" aria-hidden><path d="M4 7h16M7 12h10M10 17h4" /></svg>
+        <Icon name="filter" />
         {activeFilters > 0 && <em>{activeFilters}</em>}
       </button>
     </div>
@@ -985,18 +986,18 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
         <Glance a={a} functions={total} caps={totalCaps} indicators={indicators.length} onCode={openCode} onData={(k) => (k === "hex" ? showSections() : setSel(k))} onIndicators={() => { setStrQuery(""); setStrIndicators(true); setSel("strings"); }}>
           <OriginBanner a={a} onFilterOrigin={filterByOrigin} onStrings={showStringsByOrigin} />
         </Glance>
+        {/* What needs a look comes first, before the facts and the map. */}
+        {image && !mobile && !!image.details?.anomalies.length && (
+          <section className="ov-findings-band" aria-label="Findings">
+            <FindingsCard a={a} onPick={pickSection} onDetails={() => setSel("file")} />
+          </section>)}
         {image && <div className="ov-wide">
           <FirstLook a={a} image={image} indicators={indicators} caps={totalCaps} onPick={pickSection} onFile={() => setSel("file")} onImports={() => setSel("imports")} onIndicators={() => { setStrQuery(""); setStrIndicators(true); setSel("strings"); }} onCaps={() => document.querySelector(".ov .caps")?.scrollIntoView({ behavior: "smooth", block: "start" })} onOrigin={filterByOrigin} onStrings={showStringsByOrigin} onPacks={canManagePacks(a) ? () => setPacksOpen(true) : undefined} />
           <FeatureMap a={a} image={image} onPick={pickSection} onFn={(ad) => setSel(ad)} />
         </div>}
-        <div className={"ov-body" + (image && !mobile && !image.details?.anomalies.length ? " solo" : "")}>
+        <div className={"ov-body" + (image && !mobile ? " solo" : "")}>
           {mobile && image && <FindingsCard compact a={a} onPick={pickSection} onDetails={() => setSel("file")} />}
           <div className="ov-main"><CapabilityView a={a} fileLevel={fileLevel} onGoto={goto} owner={ownerLabel} /></div>
-          {/* The findings column only when there are findings: a clean file gives Capabilities the width. */}
-          {image && !mobile && !!image.details?.anomalies.length && (
-            <aside className="ov-context" aria-label="File context">
-              <FindingsCard a={a} onPick={pickSection} onDetails={() => setSel("file")} />
-            </aside>)}
         </div>
       </div>
     </div>
@@ -1115,23 +1116,58 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
     setCtx({ x: r.left + Math.min(40, r.width / 2), y: r.bottom, items });
   };
 
-  const againMenu: MenuItem[] = onAnalyzeAgain ? [{ label: "Analyze again", onClick: onAnalyzeAgain }] : [];
   const packsAvailable = !a.shellcode && (a.family || a.familyError || canManagePacks(a));
-  const goMenu: MenuItem[] = [
-    { label: "Undo", onClick: undo, disabled: !notes.canUndo() },
-    { label: "Redo", onClick: redo, disabled: !notes.canRedo() },
-    ...againMenu,
-    ...(onCompare && !embedded ? [{ label: "Compare with…", onClick: onCompare }] : []),
-    { label: "Back", onClick: back, disabled: !canBack },
-    { label: "Forward", onClick: forward, disabled: !canForward },
-    { label: "Locate in file…", onClick: () => setLocateOpen(true), disabled: !image },
-    ...(packsAvailable ? [{ label: "Fingerprint packs…", onClick: () => setPacksOpen(true) }] : []),
-    { label: "Report (Markdown)", onClick: () => saveReport("md"), disabled: !a.settled },
-    { label: "Report (web page)", onClick: () => saveReport("html"), disabled: !a.settled },
-    { label: "Functions (CSV)", onClick: () => saveCsv("functions"), disabled: !a.settled },
-    { label: "Strings (CSV)", onClick: () => saveCsv("strings"), disabled: !a.settled },
-    { label: "All data (JSON)", onClick: exportJson, disabled: !a.settled },
-    { label: theme === "dark" ? "Light mode" : "Dark mode", onClick: flipTheme },
+  const hasCode = a.order.length > 0;
+  const mod = isMac ? "⌘" : "Ctrl ";
+  /** Everything that leaves the app, named once: the Report menu, the phone menu and the palette list these. */
+  const exportsList: { label: string; format: string; section: string; run: () => void }[] = [
+    { label: "Summary report", format: "Markdown", section: "Report", run: () => saveReport("md") },
+    { label: "Summary report", format: "Web page", section: "Report", run: () => saveReport("html") },
+    { label: "Functions", format: "CSV", section: "Tables", run: () => saveCsv("functions") },
+    { label: "Strings", format: "CSV", section: "Tables", run: () => saveCsv("strings") },
+    { label: "Imports & exports", format: "CSV", section: "Tables", run: () => saveCsv("imports") },
+    { label: "All analysis data", format: "JSON", section: "Everything", run: exportJson },
+  ];
+  /**
+   * Every workspace action, named once with its shortcut. The desktop ⋯ menu shows the `menu` ones, the phone menu
+   * the `phone` ones, and the palette's `>` all of them. Add an action here, not to one menu.
+   */
+  type Action = { label: string; keywords?: string; group: "edit" | "go" | "file" | "view" | "help"; run: () => void; hint?: string; detail?: string; disabled?: boolean; menu?: boolean; phone?: boolean; palette?: boolean };
+  const libraryShown = !(hideLibrary && originFilter !== "trusted");
+  const actions: Action[] = [
+    { group: "edit", label: "Undo", hint: mod + "Z", run: undo, disabled: !notes.canUndo(), phone: true },
+    { group: "edit", label: "Redo", hint: mod + "⇧Z", run: redo, disabled: !notes.canRedo(), phone: true },
+    { group: "go", label: "Back", hint: (isMac ? "⌥" : "Alt ") + "←", run: back, disabled: !canBack, phone: true, palette: false },
+    { group: "go", label: "Forward", hint: (isMac ? "⌥" : "Alt ") + "→", run: forward, disabled: !canForward, phone: true, palette: false },
+    ...(mobile ? [{ group: "go" as const, label: "Locate in file…", run: () => setLocateOpen(true), disabled: !image, phone: true, palette: false }] : []),
+    ...(onCompare && !embedded ? [{ group: "file" as const, label: "Compare with…", run: onCompare, menu: true, phone: true }] : []),
+    ...(!embedded ? [{ group: "file" as const, label: "Analyze another file", run: onNew, menu: true, phone: true }] : []),
+    ...(onAnalyzeAgain ? [{ group: "file" as const, label: "Analyze again", run: onAnalyzeAgain, menu: true, phone: true }] : []),
+    ...(packsAvailable ? [{ group: "file" as const, label: "Fingerprint packs…", run: () => setPacksOpen(true), menu: true, phone: true }] : []),
+    { group: "view", label: theme === "dark" ? "Light mode" : "Dark mode", keywords: "theme", run: flipTheme, menu: true, phone: true },
+    ...(!mobile && !embedded && hasCode ? [{ group: "view" as const, label: focus ? "Leave focus mode" : "Focus mode", hint: "F", run: () => { if (!focus) openCode(); setFocus(!focus); }, menu: true }] : []),
+    ...(libraryCount ? [{ group: "view" as const, label: libraryShown ? "Hide library functions" : "Show library functions", detail: `${libraryCount}`, run: () => {
+      const hide = libraryShown;
+      if (originFilter === "trusted") setOriginFilter(null);
+      setHideLibrary(hide);
+      toast(hide ? `Hid ${libraryCount} library functions` : "Showing library functions");
+    } }] : []),
+    ...(!mobile && hasCode ? [{ group: "view" as const, label: "Split C and Asm", keywords: "split asm", run: () => { openCode(); setLayout("c+asm" as Layout); } }] : []),
+    ...(!mobile && hasCode ? [{ group: "view" as const, label: "Reset pane layout", run: () => {
+      setLayout((compact ? "c" : "c+listing") as Layout);
+      setListPref(true); setListWidth(280); setRailPref(null);
+      toast("Pane layout reset");
+    } }] : []),
+    { group: "help", label: "Keyboard shortcuts", hint: "?", run: () => setHelp(true), menu: true, phone: true },
+  ];
+  const asMenu = (x: Action): MenuItem => ({ label: x.label, onClick: x.run, disabled: x.disabled, hint: x.hint, group: x.group });
+  /** The desktop header's ⋯: file and view actions; exports live in Report. */
+  const topMenu: MenuItem[] = actions.filter((x) => x.menu).map(asMenu);
+  /** The phone has one menu, so it carries the exports too, in the Report menu's words. */
+  const phoneMenu: MenuItem[] = [
+    ...actions.filter((x) => x.phone && x.group !== "help").map(asMenu),
+    ...exportsList.map((x) => ({ label: `${x.label} (${x.format})`, onClick: x.run, disabled: !a.settled, group: "export" })),
+    ...actions.filter((x) => x.phone && x.group === "help").map(asMenu),
   ];
   /** The empty search box: where the analyst was, what they starred, and the main views. */
   const paletteHome = (): PaletteSection[] => {
@@ -1143,45 +1179,15 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
       { title: "Go to", items: [
         view("Overview", a.capa ? `${totalCaps} capabilities` : undefined, () => setSel("capa")),
         view("Strings", a.strings.length ? `${a.strings.length}` : undefined, () => setSel("strings")),
-        view("Imports", image && image.imports.length + image.exports.length ? `${image.imports.length + image.exports.length}` : undefined, () => setSel("imports")),
+        view("Imports & exports", image && image.imports.length + image.exports.length ? `${image.imports.length + image.exports.length}` : undefined, () => setSel("imports")),
         ...(image ? [view("File", findings ? `${findings} findings` : undefined, () => setSel("file"))] : []),
       ] },
     ];
   };
-  /** What `>` runs in the search box. Only what applies to this file and this screen is listed. */
-  const paletteCommands = (): PaletteItem[] => {
-    const cmd = (title: string, run: () => void, detail?: string): PaletteItem => ({ kind: "command", title, detail, run });
-    const desktop = !mobile;
-    const hasCode = a.order.length > 0;
-    return [
-      cmd("Toggle theme", flipTheme, theme === "dark" ? "to light" : "to dark"),
-      ...(desktop && !embedded && hasCode ? [cmd(focus ? "Leave focus mode" : "Focus mode", () => { if (!focus) openCode(); setFocus(!focus); }, "F")] : []),
-      ...(packsAvailable ? [cmd("Fingerprint packs…", () => setPacksOpen(true))] : []),
-      ...(a.settled ? [cmd("Export Markdown report", () => saveReport("md")), cmd("Export HTML report", () => saveReport("html"))] : []),
-      ...(onCompare && !embedded ? [cmd("Compare with…", onCompare)] : []),
-      ...(libraryCount ? [cmd(hideLibrary && originFilter !== "trusted" ? "Show library functions" : "Hide library functions", () => {
-        const hide = !(hideLibrary && originFilter !== "trusted");
-        if (originFilter === "trusted") setOriginFilter(null);
-        setHideLibrary(hide);
-        toast(hide ? `Hid ${libraryCount} library functions` : "Showing library functions");
-      }, `${libraryCount}`)] : []),
-      ...(desktop && hasCode ? [cmd("Split Asm", () => { openCode(); setLayout("c+asm" as Layout); }, "C and Asm side by side")] : []),
-      ...(desktop && hasCode ? [cmd("Reset pane layout", () => {
-        setLayout((compact ? "c" : "c+listing") as Layout);
-        setListPref(true); setListWidth(280); setRailPref(null);
-        toast("Pane layout reset");
-      })] : []),
-      cmd("Keyboard shortcuts", () => setHelp(true), "?"),
-      ...(!embedded ? [cmd("Analyze another file", onNew)] : []),
-    ];
-  };
-  /** The desktop header's less frequent actions, behind one ⋯ button. */
-  const topMenu: MenuItem[] = [
-    ...(!embedded && onCompare ? [{ label: "Compare with…", onClick: onCompare }] : []),
-    ...(!embedded ? [{ label: "Analyze another file", onClick: onNew }] : []),
-    ...(packsAvailable ? [{ label: "Fingerprint packs…", onClick: () => setPacksOpen(true) }] : []),
-    ...(!compact ? [{ label: theme === "dark" ? "Light mode" : "Dark mode", onClick: flipTheme }] : []),
-    { label: "Keyboard shortcuts", onClick: () => setHelp(true) },
+  /** What `>` runs in the search box: every action that applies here, then the exports. */
+  const paletteCommands = (): PaletteItem[] => [
+    ...actions.filter((x) => x.palette !== false && !x.disabled).map((x) => ({ kind: "command", title: x.label, detail: x.hint ?? x.detail, keywords: x.keywords, run: x.run })),
+    ...(a.settled ? exportsList.map((x) => ({ kind: "export", title: `${x.label} (${x.format})`, keywords: "export save download", run: x.run })) : []),
   ];
   const strip = (
     <div className="m-strip">
@@ -1217,7 +1223,7 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
     callers: callers.get(at), callees: callees.get(at), callersOf: (ad) => callers.get(ad), calleesOf: (ad) => callees.get(ad), apisOf: (ad) => apisByFn.get(ad), xrefsReady: a.settled,
     strAt: strAtVa, textAt: textAtVa, onCursor: nav ?? setCursor, isData: dataAt, onData: (va) => openData(va, nav), slot,
     onImport: (n) => openImport(n, nav),
-    layout, setLayout, listing: (marked) => listing(marked, here, nav), listingReq, listingSeen, peekReq, peekSeen, strip, menuItems: goMenu, onSearch: () => setPalette(""),
+    layout, setLayout, listing: (marked) => listing(marked, here, nav), listingReq, listingSeen, peekReq, peekSeen, strip, menuItems: phoneMenu, onSearch: () => setPalette(""),
     callGraph: (onOpen) => <CallGraph order={a.order} callees={callees} callers={callers} center={at} setCenter={nav ?? setSel} label={label} caps={(ad) => (byFn.get(ad) ?? []).map((r) => r.name)} onOpen={onOpen} ready={a.settled} />,
     onCode: nav ?? navigate, capsOf: (ad) => (byFn.get(ad) ?? []).map((r) => r.name),
     onHex: (va) => { setCursor(va); setSel("hex"); }, onBytes: showHex, onSite: (fn, va) => { setCursor(va); setSel(fn, true); }, onComment: () => editComment(here ?? at), onNotesChange: bump,
@@ -1281,9 +1287,9 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
               <span>{statusLine}</span>
             </div>
             <button className="m-icon" aria-label="Search" onClick={() => setPalette("")}>
-              <svg viewBox="0 0 24 24" aria-hidden><circle cx="11" cy="11" r="6.5" /><path d="M16 16l4.5 4.5" /></svg>
+              <Icon name="search" />
             </button>
-            <MoreMenu items={[...goMenu, { label: "Keyboard shortcuts", onClick: () => setHelp(true) }, { label: "Analyze another file", onClick: onNew }]} />
+            <MoreMenu items={phoneMenu} />
             <ProgressLine a={a} runKey={runKey} />
           </header>
         )}
@@ -1305,20 +1311,20 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
         </div>
         <nav className="tabbar">
           <button className={shown === "capa" ? "on" : ""} onClick={() => showTab("capa")}>
-            <svg viewBox="0 0 24 24" aria-hidden><path d="M12 3l8 3v6c0 5-3.4 8.2-8 9-4.6-.8-8-4-8-9V6l8-3z" /></svg>
+            <Icon name="overview" />
             <span>Overview</span><em>{a.capa ? compactCount(totalCaps) : "…"}</em>
           </button>
           <button className={shown === "functions" ? "on" : ""} onClick={() => showTab("functions")}>
-            <svg viewBox="0 0 24 24" aria-hidden><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16" /></svg>
+            <Icon name="code" />
             <span>Code</span><em>{total ? compactCount(total) : "…"}</em>
           </button>
           <button className={shown === "data" ? "on" : ""} onClick={() => showTab("data")}>
-            <svg viewBox="0 0 24 24" aria-hidden><path d="M4 7V5h16v2M12 5v14M9 19h6" /></svg>
+            <Icon name="data" />
             <span>Data</span><em>{a.strings.length ? compactCount(a.strings.length) : a.done ? 0 : "…"}</em>
           </button>
           {agent && project && agentSha && (
             <button className={shown === "agent" ? "on" : ""} onClick={() => setAgentView(true)}>
-              <svg viewBox="0 0 24 24" aria-hidden><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z" /></svg>
+              <Icon name="agent" />
               <span>Agent</span>{agentBusy && <i className="agent-dot" role="status" aria-label="The agent is working" />}
             </button>
           )}
@@ -1375,12 +1381,12 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
         <div className="topbar-start">
         {!embedded && <button className="brand sm" onClick={onNew} title="Home; this file stays open" aria-label="binfera home"><Wordmark /></button>}
         <div className="navbtns">
-          <button className="ghost" onClick={back} disabled={!canBack} title={`Back (${isMac ? "⌥" : "Alt"}+←)`} aria-label="Back">←</button>
-          <button className="ghost" onClick={forward} disabled={!canForward} title={`Forward (${isMac ? "⌥" : "Alt"}+→)`} aria-label="Forward">→</button>
+          <button className="icon-btn" onClick={back} disabled={!canBack} title={`Back (${isMac ? "⌥" : "Alt"}+←)`} aria-label="Back"><Icon name="back" /></button>
+          <button className="icon-btn" onClick={forward} disabled={!canForward} title={`Forward (${isMac ? "⌥" : "Alt"}+→)`} aria-label="Forward"><Icon name="forward" /></button>
         </div>
         </div>
         <button className="searchbox" onClick={() => setPalette("")} title={`Search and go to address (${searchKey} or /)`}>
-          <svg viewBox="0 0 24 24" aria-hidden><circle cx="11" cy="11" r="6.5" /><path d="M16 16l4.5 4.5" /></svg>
+          <Icon name="search" />
           <span>{embedded ? "Search both files…" : "Search functions, strings, code, addresses…"}</span><kbd>{searchKey}</kbd>
         </button>
         <div className="topbar-end">
@@ -1389,15 +1395,12 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
           <b>{displayName}</b>
           <span>{bytes(a.size)}{a.capa && ` · ${a.capa.format.toUpperCase()} ${a.capa.arch}`}</span>
         </button>}
-        {!compact && <ReportMenu disabled={!a.settled} groups={[
-          { title: "Report", items: [{ label: "Summary report", note: "Markdown", onClick: () => saveReport("md") }, { label: "Summary report", note: "Web page", onClick: () => saveReport("html") }] },
-          { title: "Tables", items: [{ label: "Functions", note: "CSV", onClick: () => saveCsv("functions") }, { label: "Strings", note: "CSV", onClick: () => saveCsv("strings") }, { label: "Imports and exports", note: "CSV", onClick: () => saveCsv("imports") }] },
-          ...(onAnalyzeAgain ? [{ title: "Analysis", items: againMenu }] : []),
-          { title: "Everything", items: [{ label: "All analysis data", note: "JSON", onClick: exportJson }] },
-        ]} />}
+        {!compact && <ReportMenu disabled={!a.settled} groups={[...new Set(exportsList.map((x) => x.section))].map((section) => ({
+          title: section, items: exportsList.filter((x) => x.section === section).map((x) => ({ label: x.label, note: x.format, onClick: x.run })),
+        }))} />}
         {agent && project && agentSha && (
           <button className={"ghost agent-toggle" + (agentOpen ? " on" : "")} aria-pressed={agentOpen} onClick={() => setAgentOpen(!agentOpen)} title={`Work with your agent on this file (${isMac ? "⌘" : "Ctrl "}J)`}>
-            <svg viewBox="0 0 24 24" aria-hidden><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3zM18.5 15l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2z" /></svg>
+            <Icon name="agent" />
             Agent{agentBusy && <i className="agent-dot" role="status" aria-label="The agent is working" />}
           </button>
         )}
@@ -1409,15 +1412,15 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
       <div className="shell">
         <nav className="modenav" aria-label="Views">
           <button className={mode === "overview" ? "on" : ""} aria-current={mode === "overview" ? "page" : undefined} onClick={() => setSel("capa")}>
-            <svg viewBox="0 0 24 24" aria-hidden><rect x="4" y="4" width="7" height="7" rx="1.5" /><rect x="13" y="4" width="7" height="7" rx="1.5" /><rect x="4" y="13" width="7" height="7" rx="1.5" /><rect x="13" y="13" width="7" height="7" rx="1.5" /></svg>
+            <Icon name="overview" />
             <span>Overview</span>
           </button>
           <button className={mode === "code" ? "on" : ""} aria-current={mode === "code" ? "page" : undefined} onClick={() => openCode()}>
-            <svg viewBox="0 0 24 24" aria-hidden><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16" /></svg>
+            <Icon name="code" />
             <span>Code</span>
           </button>
           <button className={mode === "data" ? "on" : ""} aria-current={mode === "data" ? "page" : undefined} onClick={() => setSel(lastData.current)}>
-            <svg viewBox="0 0 24 24" aria-hidden><ellipse cx="12" cy="6" rx="7" ry="3" /><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6" /></svg>
+            <Icon name="data" />
             <span>Data</span>
           </button>
         </nav>

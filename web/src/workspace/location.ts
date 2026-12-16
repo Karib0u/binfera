@@ -11,7 +11,10 @@ const VIEWS: Record<string, Sel> = { overview: "capa", strings: "strings", impor
 /** The views in the workspace, written "c+graph+hex" in saved layouts. */
 export type CodeView = "c" | "asm" | "graph" | "calls" | "listing" | "hex" | "strings" | "imports";
 export type Layout = string;
-export const VIEW_NAMES: Record<CodeView, string> = { c: "C", asm: "Asm", graph: "Control flow", calls: "Call graph", listing: "Listing", hex: "Hex", strings: "Strings", imports: "Imports" };
+/** What each code view is called, on every screen: pane pickers, phone tabs, menus and the palette. */
+export const VIEW_NAMES: Record<CodeView, string> = { c: "C", asm: "Asm", graph: "Flow graph", calls: "Call graph", listing: "Listing", hex: "Hex", strings: "Strings", imports: "Imports & exports" };
+/** The function inspector's tabs, named the same on desktop and phone. */
+export const TAB_NAMES = { refs: "References", stack: "Stack frame", emulate: "Emulate" } as const;
 
 /** The panes a layout names; anything unknown, or nothing, is C beside assembly. "split" is that layout's older name. */
 export function panesOf(layout?: string | null): CodeView[] {

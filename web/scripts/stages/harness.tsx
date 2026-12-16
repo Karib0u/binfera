@@ -4,6 +4,7 @@ import Workspace from "../../src/workspace/Workspace";
 import { locOf } from "../../src/workspace/location";
 import type { Analysis } from "../../src/types";
 import "../../src/styles.css";
+import "../../src/ui.css";
 
 const root = createRoot(document.getElementById("root")!);
 let run = 0;

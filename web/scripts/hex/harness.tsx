@@ -4,6 +4,7 @@ import Workspace from "../../src/workspace/Workspace";
 import { locOf } from "../../src/workspace/location";
 import type { Analysis, DecompiledFunction } from "../../src/types";
 import "../../src/styles.css";
+import "../../src/ui.css";
 
 const noop = () => undefined;
 const root = createRoot(document.getElementById("root")!);

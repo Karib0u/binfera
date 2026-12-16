@@ -5,6 +5,7 @@ import "./styles.css";
 import { applyTheme, storedTheme } from "./theme";
 import { installNativeDrop, installZoom } from "./project/client";
 import "./mobile.css";
+import "./ui.css";
 
 applyTheme(storedTheme());
 installNativeDrop();

@@ -248,7 +248,7 @@ try {
   const paletteSections = () => palette.locator(".palette-sec").allTextContents();
   assert.deepEqual(await paletteSections(), ["Recent", "Starred", "Go to"]);
   assert.equal(await palette.getByRole("group", { name: "Recent" }).getByRole("option").locator("i").textContent(), "open");
-  assert.deepEqual(await palette.getByRole("group", { name: "Go to" }).getByRole("option").locator("span").allTextContents(), ["Overview", "Strings", "Imports", "File"]);
+  assert.deepEqual(await palette.getByRole("group", { name: "Go to" }).getByRole("option").locator("span").allTextContents(), ["Overview", "Strings", "Imports & exports", "File"]);
   await palette.getByRole("option", { name: /Strings/ }).click();
   await page.getByRole("tab", { name: /Strings/, selected: true }).waitFor();
   await page.keyboard.press("Control+k");
@@ -282,9 +282,11 @@ try {
   // > lists commands; typing narrows them and Enter runs one.
   await input.fill(">");
   const commands = await palette.getByRole("option").locator("span").allTextContents();
-  for (const c of ["Toggle theme", "Focus mode", "Fingerprint packs…", "Export Markdown report", "Export HTML report", "Compare with…", "Split Asm", "Reset pane layout"]) assert.ok(commands.includes(c), `${c} is a command`);
+  // Commands carry the same names as the menus.
+  assert.ok(commands.some((c) => /^(Light|Dark) mode$/.test(c)), "the theme is a command");
+  for (const c of ["Focus mode", "Fingerprint packs…", "Summary report (Markdown)", "Summary report (Web page)", "Compare with…", "Split C and Asm", "Reset pane layout"]) assert.ok(commands.includes(c), `${c} is a command`);
   await input.fill(">split");
-  assert.deepEqual(await palette.getByRole("option").locator("span").allTextContents(), ["Split Asm"]);
+  assert.deepEqual(await palette.getByRole("option").locator("span").allTextContents(), ["Split C and Asm"]);
   await page.keyboard.press("Enter");
   await page.waitForFunction(() => /view=c(%2B|\+)asm/.test(location.hash));
   await page.keyboard.press("Control+k");
@@ -295,7 +297,7 @@ try {
   await page.keyboard.press("Control+k");
   await input.fill(">theme");
   await page.keyboard.press("Enter");
-  assert.notEqual(await page.evaluate(() => document.documentElement.dataset.theme ?? ""), themeBefore, "Toggle theme flips it");
+  assert.notEqual(await page.evaluate(() => document.documentElement.dataset.theme ?? ""), themeBefore, "the theme command flips it");
   await page.keyboard.press("Control+k");
   await input.fill(">nothing like this");
   await palette.getByText("No matching commands.").waitFor();
@@ -306,7 +308,8 @@ try {
     const range = document.createRange();
     range.selectNodeContents(el);
     const [first, ...rest] = range.getClientRects();
-    return rest.every((rect) => rect.top === first.top);
+    // One line: every box starts within half a line of the first (a flex button aligns boxes, not glyph tops).
+    return rest.every((rect) => Math.abs(rect.top - first.top) < first.height / 2);
   }), true, "Report and its arrow stay on one line");
   await report.click();
   const reportMenu = page.getByRole("menu", { name: "Report" });
