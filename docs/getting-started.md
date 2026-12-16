@@ -1,3 +1,7 @@
+---
+description: "Your first binary analysis with Binfera in a browser, the desktop app, the command line and an AI agent, plus how to handle malware samples safely."
+---
+
 # Quickstart
 
 A first analysis in each interface. They share one engine, so results agree; the desktop app and an AI agent also share the same saved notes.

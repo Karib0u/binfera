@@ -1,3 +1,7 @@
+---
+description: "Benchmarks of Binfera against Ghidra headless, Binary Ninja Free and rev.ng on speed, and against Python capa on results, with versions, files and machines."
+---
+
 # Benchmarks
 
 How Binfera compares with other tools on speed and with Python capa on results. Each result holds for the files, versions and machine listed with it.
