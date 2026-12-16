@@ -32,7 +32,7 @@ function Sprite({ who }: { who: Fighter }) {
   if (!who.sha256) return <img src="/mark.png" alt="" />;
   const bits = [...who.sha256].flatMap((c) => { const n = parseInt(c, 16); return [8, 4, 2, 1].map((b) => n & b); });
   const cells: React.ReactNode[] = [];
-  const dark = "#141211";
+  const dark = "#131317";
   for (let y = 0; y < 9; y++) for (let x = 0; x < 5; x++) {
     const on = bits[y * 5 + x];
     const core = y >= 2 && y <= 5 && x >= 2;

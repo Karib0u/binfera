@@ -14,7 +14,8 @@ import { fileHandleOrigins } from "../fileHandleOrigins";
 import { resolvedSlots } from "../resolved";
 import { ResolvedApiRail } from "./ResolvedApiHashes";
 import MoreMenu, { type MenuItem } from "../MoreMenu";
-import { panesOf, VIEW_NAMES, type CodeView, type Layout } from "../workspace/location";
+import Icon from "../Icon";
+import { panesOf, TAB_NAMES, VIEW_NAMES, type CodeView, type Layout } from "../workspace/location";
 import { revealIn, Splitter, useMedia, useStored } from "../workspace/panels";
 import CodePanes, { type PanePlace, type PaneRenderer } from "../workspace/CodePanes";
 import { PackedNotice } from "./AnalysisStatus";
@@ -62,9 +63,7 @@ function FnPeek({ a, address, rect, caps, display }: { a: Analysis; address: num
   );
 }
 
-const PanelIcon = ({ side }: { side: "left" | "right" }) => (
-  <svg viewBox="0 0 24 24" aria-hidden><rect x="3.5" y="5" width="17" height="14" rx="2" /><path d={side === "left" ? "M9 5v14" : "M15 5v14"} /></svg>
-);
+const PanelIcon = ({ side }: { side: "left" | "right" }) => <Icon name={side === "left" ? "panelLeft" : "panelRight"} />;
 
 /** Compact list of functions in the xref rail. */
 function XrefGroup({ title, items, a, onGoto, pending }: { title: string; items?: number[]; a: Analysis; onGoto: (ad: number) => void; pending: boolean }) {
@@ -425,9 +424,9 @@ export function FunctionView({ a, address, rules, origin, resolve, onGoto, calle
   });
   const inspectorTabs = (
     <div className="inspector-tabs" role="group" aria-label="Function details">
-      <button aria-pressed={inspector === "refs"} onClick={() => setInspector("refs")}>References</button>
-      <button aria-pressed={inspector === "stack"} onClick={() => setInspector("stack")}>Stack frame</button>
-      <button aria-pressed={inspector === "emulate"} onClick={() => setInspector("emulate")}>Emulate</button>
+      <button aria-pressed={inspector === "refs"} onClick={() => setInspector("refs")}>{TAB_NAMES.refs}</button>
+      <button aria-pressed={inspector === "stack"} onClick={() => setInspector("stack")}>{TAB_NAMES.stack}</button>
+      <button aria-pressed={inspector === "emulate"} onClick={() => setInspector("emulate")}>{TAB_NAMES.emulate}</button>
     </div>
   );
   // Keyed by address: each function keeps its own arguments and results.
@@ -463,7 +462,7 @@ export function FunctionView({ a, address, rules, origin, resolve, onGoto, calle
     const refCount = (callees?.length ?? 0) + (apisOf?.(address)?.length ?? 0) + (callers?.length ?? 0) + strings.length;
     const fnName = (ad: number) => fnLabel(ad, a.functions.get(ad)?.name);
     const calls = (callees?.length ?? 0) + (apisOf?.(address)?.length ?? 0);
-    const relTabs = [["callees", "Calls", calls], ["callers", "Called by", callers?.length], ["strings", "Strings", strings.length], ["stack", "Stack", undefined]] as const;
+    const relTabs = [["callees", "Calls", calls], ["callers", "Called by", callers?.length], ["strings", "Strings", strings.length], ["stack", TAB_NAMES.stack, undefined]] as const;
     // Calls, callers, strings and the frame in one place; the call graph's depth is the tree's expand arrows.
     const mobileRefs = (
       <>
@@ -512,14 +511,14 @@ export function FunctionView({ a, address, rules, origin, resolve, onGoto, calle
     return (
       <div className={"cockpit m" + (wrap ? " wrap" : "")}>
         <div className="m-bar">
-          <button className="m-back" onClick={onBack} aria-label="Back"><svg viewBox="0 0 24 24" aria-hidden><path d="M15 5l-7 7 7 7" /></svg></button>
+          <button className="m-back" onClick={onBack} aria-label="Back"><Icon name="back" /></button>
           <div className="m-title">
             {editing ? nameField : <h1>{starred && <span className="star">★ </span>}{notes.aiName(address) && <span className={"ai-mark " + notes.aiName(address)} title={`Named by AI (${notes.aiName(address)})`}>✦ </span>}{fnLabel(address, f?.name)}</h1>}
             <code>{copied ? "Copied" : hex(address)}</code>
           </div>
-          <button className={"m-icon m-star" + (starred ? " on" : "")} aria-label={starred ? "Remove star" : "Star this function"} aria-pressed={starred} onClick={onStar}>{starred ? "★" : "☆"}</button>
+          <button className={"m-icon m-star" + (starred ? " on" : "")} aria-label={starred ? "Remove star" : "Star this function"} aria-pressed={starred} onClick={onStar}><Icon name="star" filled={starred} /></button>
           <button className="m-icon" aria-label="Search" onClick={onSearch}>
-            <svg viewBox="0 0 24 24" aria-hidden><circle cx="11" cy="11" r="6.5" /><path d="M16 16l4.5 4.5" /></svg>
+            <Icon name="search" />
           </button>
           <MoreMenu items={[
             { label: starred ? "Remove star" : "Star function", onClick: onStar },
@@ -531,7 +530,7 @@ export function FunctionView({ a, address, rules, origin, resolve, onGoto, calle
           ]} />
         </div>
         <div className="m-seg" role="tablist">
-          {([["c", "C"], ["asm", "Asm"], ["graph", "Flow"], ["listing", "Listing"], ["refs", "Refs"], ["emu", "Emulate"]] as const).map(([k, name]) => (
+          {([["c", VIEW_NAMES.c], ["asm", VIEW_NAMES.asm], ["graph", VIEW_NAMES.graph], ["listing", VIEW_NAMES.listing], ["refs", TAB_NAMES.refs], ["emu", TAB_NAMES.emulate]] as const).map(([k, name]) => (
             <button key={k} role="tab" aria-selected={mTab === k} className={mTab === k ? "on" : ""} onClick={() => setMTab(k)}>
               {name}{k === "refs" && xrefsReady && refCount > 0 && <em>{refCount}</em>}
             </button>
@@ -559,7 +558,7 @@ export function FunctionView({ a, address, rules, origin, resolve, onGoto, calle
               setTokenBar(null);
               onHex?.(literal ?? tokenBar.at ?? cursor ?? address);
             }}>Hex</button>
-            <button className="m-tok-x" aria-label="Dismiss" onClick={() => setTokenBar(null)}>×</button>
+            <button className="m-tok-x" aria-label="Dismiss" onClick={() => setTokenBar(null)}><Icon name="close" /></button>
           </div>
         )}
         {peekCard}{varBox}
@@ -591,8 +590,8 @@ export function FunctionView({ a, address, rules, origin, resolve, onGoto, calle
           </button>
         )}
         <span className="cp-spacer" />
-        <button className="icon-btn" onClick={onComment} aria-label="Edit comment" title="Add or edit a comment (;)">;</button>
-        <button className={"icon-btn star-btn" + (starred ? " on" : "")} onClick={onStar} aria-pressed={starred} aria-label="Star this function" title="Star this function (s)">{starred ? "★" : "☆"}</button>
+        <button className="icon-btn" onClick={onComment} aria-label="Edit comment" title="Add or edit a comment (;)"><Icon name="comment" /></button>
+        <button className={"icon-btn star-btn" + (starred ? " on" : "")} onClick={onStar} aria-pressed={starred} aria-label="Star this function" title="Star this function (s)"><Icon name="star" filled={starred} /></button>
         <button className="icon-btn" onClick={onToggleRail} aria-pressed={railOpen} aria-label="Function inspector" title="Show or hide the function inspector (])"><PanelIcon side="right" /></button>
       </div>
       {capsExpanded && <div className="cp-caps-expanded" id="cp-caps-list" role="group" aria-label="Capabilities matched in this function">{rules.map(capButton)}</div>}
@@ -613,7 +612,7 @@ export function FunctionView({ a, address, rules, origin, resolve, onGoto, calle
           <aside className="rail" aria-label="Function inspector" {...peekEvents}>
             <div className="inspector-head">
               {inspectorTabs}
-              <button className="inspector-close" onClick={onToggleRail} aria-label="Close function inspector">×</button>
+              <button className="inspector-close" onClick={onToggleRail} aria-label="Close function inspector"><Icon name="close" /></button>
             </div>
             {inspector === "refs" ? refsContent : inspector === "stack" ? frameContent : emulateContent}
           </aside>

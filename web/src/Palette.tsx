@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useKeyboardInset } from "./keyboard";
 
-export interface PaletteItem { kind: string; title: string; detail?: string; run: () => void }
+/** `keywords` are extra words a search matches (a command's other names), never shown. */
+export interface PaletteItem { kind: string; title: string; detail?: string; keywords?: string; run: () => void }
 /** A titled group of results, such as Recent or Starred. */
 export interface PaletteSection { title: string; items: PaletteItem[] }
 
+/** Rows that name a place or an action read as prose; everything else (symbols, strings, code) stays monospace. */
+const PROSE_KINDS = new Set(["view", "command", "export"]);
 /** Search scopes in Tab order. */
 const SCOPES = [["", "All"], ["f", "Functions"], ["s", "Strings"], ["c", "Code"], ["a", "Asm"], ["i", "Imports"], ["x", "References"]] as const;
 const SCOPED = /^([cafsix]):\s*/i;
@@ -38,7 +41,7 @@ export default function Palette({ initial, search, onClose, placeholder, home, c
   }, []);
   const commandMode = !placeholder && !!commands && q.startsWith(">");
   const sections = useMemo<PaletteSection[]>(() => {
-    if (commandMode) return [{ title: "", items: commands!().filter((c) => matches(c.title + " " + (c.detail ?? ""), q.slice(1).trim())) }];
+    if (commandMode) return [{ title: "", items: commands!().filter((c) => matches(c.title + " " + (c.detail ?? "") + " " + (c.keywords ?? ""), q.slice(1).trim())) }];
     if (!placeholder && home && !q.trim()) return home().filter((s) => s.items.length);
     return [{ title: "", items: search(q) }];
   }, [q, search, home, commands]);
@@ -62,7 +65,7 @@ export default function Palette({ initial, search, onClose, placeholder, home, c
     const k = ++n;
     return (
       <button key={k} id={`palette-${k}`} role="option" aria-selected={k === i} tabIndex={-1} className={k === i ? "on" : ""} onMouseMove={() => setI(k)} onClick={() => go(it)} ref={(el) => { if (el && k === i) el.scrollIntoView({ block: "nearest" }); }}>
-        <i>{it.kind}</i><span>{it.title}</span>{it.detail && <code>{it.detail}</code>}
+        <i>{it.kind}</i><span className={PROSE_KINDS.has(it.kind) ? "prose" : undefined}>{it.title}</span>{it.detail && (PROSE_KINDS.has(it.kind) ? <kbd className="menu-hint">{it.detail}</kbd> : <code>{it.detail}</code>)}
       </button>
     );
   };

@@ -1,4 +1,4 @@
-// Touch parity on a phone: the tapped-word action bar, the Star button in the header, and the call tree in Refs.
+// Touch parity on a phone: the tapped-word action bar, the Star button in the header, and the call tree in References.
 import assert from "node:assert/strict";
 import { build } from "esbuild";
 import { chromium, devices } from "playwright";
@@ -45,7 +45,9 @@ try {
   const word = () => page.locator('.m-body [data-id="iVar1"]').first();
   await word().tap();
   await bar.waitFor();
-  assert.deepEqual(await bar.getByRole("button").allInnerTexts(), ["Rename", "Xrefs", "Comment", "Copy", "Hex", "×"]);
+  assert.deepEqual(await bar.getByRole("button").allInnerTexts(), ["Rename", "Xrefs", "Comment", "Copy", "Hex", ""]);
+  // The dismiss button is the close icon, named for screen readers.
+  assert.equal(await bar.getByRole("button", { name: "Dismiss" }).count(), 1);
   await bar.getByRole("button", { name: "Rename" }).tap();
   const field = page.getByRole("textbox", { name: "Rename iVar1" });
   await field.fill("result");
@@ -71,8 +73,8 @@ try {
   assert.equal(await bar.count(), 0, "the bar leaves with the page");
   await mount();
 
-  // Refs: calls as a tree. A tap on the arrow expands a callee into its own calls; a tap on a name opens it.
-  await page.getByRole("tab", { name: /^Refs/ }).tap();
+  // References: calls as a tree. A tap on the arrow expands a callee into its own calls; a tap on a name opens it.
+  await page.getByRole("tab", { name: /^References/ }).tap();
   const tree = page.getByRole("tree", { name: "Calls" });
   await tree.waitFor();
   assert.deepEqual(await tree.locator(".ct-fn code").allInnerTexts(), ["beta"]);

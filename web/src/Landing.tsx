@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { listDemos, loadDemo, type DemoSample } from "./demos";
 import { bytes } from "./workspace/labels";
 import type { Target } from "./workspace/location";
@@ -11,8 +11,7 @@ import LandingSamples from "./LandingSamples";
 import LandingTour from "./LandingTour";
 import BuildVersion from "./BuildVersion";
 import GitHubStars from "./GitHubStars";
-import LandingReveal from "./LandingReveal";
-import { REVEAL } from "./revealSample";
+import HeroShot from "./HeroShot";
 import { desktop } from "./project/client";
 import type { Folder, Recent } from "./project/types";
 import "./landing.css";
@@ -56,6 +55,41 @@ export default function Landing({ onFile, compare, error, resume, link, onRaw, f
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState<string | null>(null);
   const [samples, setSamples] = useState<DemoSample[]>([]);
+  const fileInput = useRef<HTMLInputElement>(null);
+  // The header is clear over the hero and turns frosted once the page moves under it.
+  const [scrolled, setScrolled] = useState(false);
+  useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > 8);
+    onScroll();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+  // Once the hero's file box has scrolled away, the header's button takes over its job.
+  const [heroGone, setHeroGone] = useState(false);
+  useEffect(() => {
+    const box = document.querySelector(".lp-hero-work");
+    if (!box || typeof IntersectionObserver !== "function") return;
+    const io = new IntersectionObserver(([e]) => setHeroGone(!e.isIntersecting && e.boundingClientRect.top < 0));
+    io.observe(box);
+    return () => io.disconnect();
+  }, []);
+  const chooseFile = () => { setComparing(false); if (desktop) void pickNative(); else fileInput.current?.click(); };
+  // The phone menu: closes on a pick, on Escape, and when the page grows wide again.
+  const [menu, setMenu] = useState(false);
+  useEffect(() => {
+    if (!menu) return;
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") setMenu(false); };
+    const wide = matchMedia("(min-width: 761px)");
+    const resize = () => { if (wide.matches) setMenu(false); };
+    window.addEventListener("keydown", key);
+    wide.addEventListener("change", resize);
+    return () => { window.removeEventListener("keydown", key); wide.removeEventListener("change", resize); };
+  }, [menu]);
+  const goTo = (...ids: string[]) => {
+    setMenu(false);
+    const el = ids.map((id) => document.getElementById(id)).find(Boolean);
+    (el?.closest("section") ?? el)?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  };
   useEffect(() => { listDemos().then(setSamples); }, []);
 
   const attempt = async (id: string, work: () => Promise<void>) => {
@@ -80,11 +114,11 @@ export default function Landing({ onFile, compare, error, resume, link, onRaw, f
   });
   const reopen = (r: Recent) => attempt("recent:" + r.sha256, async () => onFile(await desktop!.open(r)));
   const trySample = (s: DemoSample) => attempt(s.id, async () => onFile(await loadDemo(s), s));
-  // The hero shows one WannaCry function; this opens the sample on that function, in C beside assembly.
-  const openReveal = () => attempt("reveal", async () => {
+  // The hero shows the WannaCry overview; this opens the sample on that same screen.
+  const openShot = () => attempt("shot", async () => {
     const s = samples.find((d) => d.id === "wannacry") ?? (await listDemos()).find((d) => d.id === "wannacry");
     if (!s) throw new Error("The WannaCry sample is unavailable.");
-    onFile(await loadDemo(s), s, { demo: s.id, sel: REVEAL.asm[0][0], layout: "c+asm" });
+    onFile(await loadDemo(s), s);
   });
   // A small harmless program bundled with the site (see demo/), so people can try the tool without a binary.
   const tryHarmless = () => attempt("harmless", async () => {
@@ -122,46 +156,79 @@ export default function Landing({ onFile, compare, error, resume, link, onRaw, f
       onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setAim(null); }}
       onDrop={drop}
     >
-      <header className="lp-nav">
-        <div className="brand sm"><Wordmark /></div>
-        <nav aria-label="Main">
+      <header className={"lp-nav" + (scrolled || menu ? " is-scrolled" : "")}>
+        <div className="lp-nav-left">
+          <div className="brand sm"><Wordmark /></div>
+          {!desktop && (
+            <nav className="lp-nav-links" aria-label="Main">
+              <button type="button" className="lp-navlink" onClick={() => goTo("lp-pick-title", "lp-example-title")}>Samples</button>
+              <button type="button" className="lp-navlink" onClick={() => goTo("lp-features")}>Features</button>
+              <a className="lp-navlink" href="https://docs.binfera.io/">Docs</a>
+            </nav>
+          )}
+        </div>
+        <div className="lp-nav-right">
           {resume && (
             <button type="button" className="lp-resume" onClick={resume.go} title={resume.detail}>
               <span>Back to {resume.name}</span> <span aria-hidden>→</span>
             </button>
           )}
-          {!desktop && <button type="button" className="lp-navlink" onClick={() => document.getElementById("lp-features")?.scrollIntoView({ behavior: "smooth" })}>Features</button>}
-          {!desktop && <a className="lp-navlink" href="https://docs.binfera.io/">Docs</a>}
-          {!desktop && <a className="lp-navlink" href={`${REPO}/releases`} target="_blank" rel="noreferrer">Download</a>}
           <GitHubStars repo={REPO} />
           <ThemeToggle />
-        </nav>
+          {!desktop && (heroGone
+            ? <button type="button" className="lp-nav-cta is-primary" onClick={chooseFile}>Choose a file</button>
+            : <a className="lp-nav-cta" href={`${REPO}/releases`} target="_blank" rel="noreferrer">Download</a>)}
+          {!desktop && (
+            <button type="button" className="lp-menu-btn" aria-expanded={menu} aria-controls="lp-menu" aria-label={menu ? "Close menu" : "Open menu"} onClick={() => setMenu(!menu)}>
+              <svg viewBox="0 0 24 24" aria-hidden>{menu ? <path d="M6 6l12 12M18 6 6 18" /> : <path d="M4 8h16M4 16h16" />}</svg>
+            </button>
+          )}
+        </div>
+        {menu && (
+          <div className="lp-menu" id="lp-menu">
+            <button type="button" onClick={() => goTo("lp-pick-title", "lp-example-title")}>Samples</button>
+            <button type="button" onClick={() => goTo("lp-features")}>Features</button>
+            <a href="https://docs.binfera.io/">Docs</a>
+            <a href={REPO} target="_blank" rel="noreferrer">GitHub</a>
+            <a href={`${REPO}/releases`} target="_blank" rel="noreferrer">Download the desktop app</a>
+          </div>
+        )}
       </header>
 
       <main>
         <section className={"lp-hero" + (desktop ? "" : " lp-hero-web")}>
           <div className="lp-hero-text">
+            <a className="lp-pill" href={REPO} target="_blank" rel="noreferrer">
+              <span className="lp-pill-dot" aria-hidden />
+              Free and open source, Apache 2.0
+              <span className="lp-pill-arrow" aria-hidden>→</span>
+            </a>
             <h1>See what a <span className="lp-o">binary</span> does.</h1>
             <p className="lp-lede">Decompiled C, capabilities, code origin and binary diffs for Windows, Linux and macOS executables, {desktop ? "right on this machine" : "right in your browser"}.</p>
             <ul className="lp-trust">
-              <li>{desktop ? "Nothing uploaded" : "Results stay in this browser. Nothing uploaded."}</li>
+              <li>Nothing uploaded</li>
               {desktop ? <><li>Runs natively</li><li>Your notes are kept</li></> : <><li>No install</li><li>No account</li></>}
             </ul>
           </div>
 
           <div className="lp-hero-work">
             <div className="lp-work">
-              <div className="lp-tabs" role="tablist" aria-label="What to do">
+              <div className="lp-seg" role="tablist" aria-label="What to do" style={{ "--seg": comparing ? 1 : 0 } as React.CSSProperties}>
+                <span className="lp-seg-pill" aria-hidden />
                 <button type="button" role="tab" id="lp-tab-analyze" aria-controls="lp-analyze" aria-selected={!comparing} onClick={() => setComparing(false)}>Analyze a file</button>
                 <button type="button" role="tab" id="lp-tab-compare" aria-controls="lp-compare" aria-selected={comparing} onClick={() => setComparing(true)}>Compare two files</button>
               </div>
 
               <div className="lp-panel" id="lp-analyze" role="tabpanel" aria-labelledby="lp-tab-analyze" hidden={comparing}>
                 <label className={"lp-drop" + (aim === "analyze" ? " is-over" : "")}>
-                  <input className="sr-only" type="file" onClick={desktop ? (e) => { e.preventDefault(); void pickNative(); } : undefined} onChange={(e) => { const f = e.target.files?.[0]; if (f) onFile(f); e.target.value = ""; }} />
-                  <strong><span className="lp-mouse">Drop a file here</span><span className="lp-touch">Pick a file to analyze</span></strong>
+                  <input ref={fileInput} className="sr-only" type="file" onClick={desktop ? (e) => { e.preventDefault(); void pickNative(); } : undefined} onChange={(e) => { const f = e.target.files?.[0]; if (f) onFile(f); e.target.value = ""; }} />
+                  <span className="lp-drop-icon" aria-hidden>
+                    <svg viewBox="0 0 24 24"><path d="M12 15V4M7.5 8.5 12 4l4.5 4.5" /><path d="M5 14v3.5A2.5 2.5 0 0 0 7.5 20h9a2.5 2.5 0 0 0 2.5-2.5V14" /></svg>
+                  </span>
+                  <strong><span className="lp-mouse">Drop a binary to analyze</span><span className="lp-touch">Pick a binary to analyze</span></strong>
+                  <span className="lp-drop-sub">Decompiled C, capabilities and code origin in seconds. The file stays on this {desktop ? "machine" : "device"}.</span>
                   <span className="lp-cta">{loading === "pick" ? "Opening…" : "Choose a file"}</span>
-                  <span className="lp-fmt">PE · ELF · Mach-O · .NET · shellcode · zip · 7z</span>
+                  <span className="lp-fmt">{["PE", "ELF", "Mach-O", ".NET", "shellcode", "zip", "7z"].map((f) => <i key={f}>{f}</i>)}</span>
                 </label>
                 {desktop && (
                   <p className="lp-folder">
@@ -199,7 +266,7 @@ export default function Landing({ onFile, compare, error, resume, link, onRaw, f
             {linkedAddress !== null && !error && <p className="fine lp-message">This link points to function 0x{linkedAddress.toString(16)}. Open the same file to return to it.</p>}
           </div>
 
-          {!desktop && <LandingReveal onOpen={openReveal} busy={loading === "reveal"} />}
+          {!desktop && <HeroShot onOpen={openShot} busy={loading === "shot"} />}
         </section>
 
         <RecentFiles busy={loading !== null} onOpen={reopen} onLocate={(r) => pickNative(r.sha256)} onError={setNotice} />
@@ -231,17 +298,54 @@ export default function Landing({ onFile, compare, error, resume, link, onRaw, f
         {!desktop && <LandingTour />}
       </main>
 
-      <footer className="lp-foot">
-        <div className="lp-foot-left">
-          <div className="brand sm"><Wordmark /></div>
-          <p>Built by <a href="https://github.com/Karib0u" target="_blank" rel="noreferrer">Karib0u</a>, a malware analyst of 10+ years. Decompiler: Ghidra's C++ core. Rules: capa.</p>
-          <BuildVersion />
+      {/* The last word before the footer: the same two ways in as the hero. */}
+      <section className="lp-close" aria-labelledby="lp-close-title">
+        <h2 id="lp-close-title">See what your binary <span className="lp-o">does</span>.</h2>
+        <p>Decompiled C, capabilities and code origin in seconds. {desktop ? "Everything stays on this machine." : "Nothing to install, nothing uploaded."}</p>
+        <div className="lp-close-cta">
+          <button type="button" className="lp-cta" onClick={() => { setComparing(false); if (desktop) void pickNative(); else fileInput.current?.click(); }}>Choose a file</button>
+          <button type="button" className="lp-ghost" onClick={openShot} disabled={loading !== null}>{loading === "shot" ? "Opening…" : "Try the WannaCry demo →"}</button>
         </div>
-        <div className="lp-foot-links">
-          {!desktop && <a href="https://docs.binfera.io/getting-started/">Quickstart</a>}
-          {!desktop && <a href="https://docs.binfera.io/faq/">FAQ</a>}
-          <a href={REPO} target="_blank" rel="noreferrer">GitHub</a>
-          <a href={`${REPO}/releases`} target="_blank" rel="noreferrer">Download</a>
+      </section>
+
+      <footer className="lp-foot">
+        <div className="lp-foot-top">
+          <div className="lp-foot-brand">
+            <div className="brand sm"><Wordmark /></div>
+            <p>See what a binary does: decompiled C, capabilities and code origin, on your own machine.</p>
+            <a className="lp-pill" href={REPO} target="_blank" rel="noreferrer"><span className="lp-pill-dot" aria-hidden />Free and open source, Apache 2.0</a>
+          </div>
+          <nav className="lp-foot-cols" aria-label="Footer">
+            <div>
+              <h3>Product</h3>
+              <button type="button" onClick={() => { setComparing(false); scrollTo({ top: 0, behavior: "smooth" }); }}>Analyze a file</button>
+              <button type="button" onClick={() => { setComparing(true); scrollTo({ top: 0, behavior: "smooth" }); }}>Compare two files</button>
+              <a href={`${REPO}/releases`} target="_blank" rel="noreferrer">Desktop app</a>
+              {!desktop && <a href="https://docs.binfera.io/">Docs</a>}
+            </div>
+            <div>
+              <h3>Resources</h3>
+              {!desktop && <a href="https://docs.binfera.io/getting-started/">Quickstart</a>}
+              {!desktop && <a href="https://docs.binfera.io/faq/">FAQ</a>}
+              <a href={`${REPO}/blob/main/docs/benchmarks.md`} target="_blank" rel="noreferrer">Benchmarks</a>
+              <a href={`${REPO}/blob/main/CHANGELOG.md`} target="_blank" rel="noreferrer">Changelog</a>
+            </div>
+            <div>
+              <h3>Project</h3>
+              <a href={REPO} target="_blank" rel="noreferrer">GitHub</a>
+              <a href={`${REPO}/releases`} target="_blank" rel="noreferrer">Releases</a>
+              <a href={`${REPO}/blob/main/LICENSE`} target="_blank" rel="noreferrer">License</a>
+            </div>
+            <div>
+              <h3>From the author</h3>
+              <a className="lp-foot-sister" href="https://rustinel.io" target="_blank" rel="noreferrer"><b>Rustinel</b><small>Open-source EDR</small></a>
+              <a href="https://github.com/Karib0u" target="_blank" rel="noreferrer">Karib0u on GitHub</a>
+            </div>
+          </nav>
+        </div>
+        <div className="lp-foot-bottom">
+          <p>Built by <a href="https://github.com/Karib0u" target="_blank" rel="noreferrer">Karib0u</a>, a malware analyst of 10+ years. Decompiler: Ghidra's C++ core. Rules: capa.</p>
+          <BuildVersion short />
         </div>
       </footer>
     </div>

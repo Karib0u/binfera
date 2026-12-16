@@ -1,3 +1,4 @@
+import Notice from "../Notice";
 import type { Analysis, CapaRule } from "../types";
 import { hex } from "../workspace/labels";
 import { useMemo, useState } from "react";
@@ -121,7 +122,7 @@ export function CapabilityView({ a, fileLevel, onGoto, owner }: { a: Analysis; f
 
   const refusal = a.tooLarge ?? a.capaTooLarge;
   if (refusal) return <div className="view"><h2 className="caps-title">Capabilities</h2><TooLarge message={refusal} whole={!!a.tooLarge} /></div>;
-  if (a.capaError) return <div className="view"><div className="notice error">Capability analysis failed: {a.capaError}</div></div>;
+  if (a.capaError) return <div className="view"><Notice tone="error" title="Capability analysis failed" detail={a.capaError.replace(/^error: /, "")}>Functions, strings and the file view still work. Analyzing the file again may help.</Notice></div>;
   if (!a.capa) return <CapabilitiesPending />;
   const count = sections.reduce((n, s) => n + s.rules.length, 0);
 

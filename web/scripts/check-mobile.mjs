@@ -48,7 +48,7 @@ try {
   // Mobile Strings: uniform single-row filter pills, readable active text (never black-on-black), and origin bottom sheet.
   await page.locator(".tabbar button", { hasText: "Data" }).tap();
   await page.locator(".mstrings .chips button").first().waitFor();
-  const usedBtn = page.locator(".mstrings .chips button", { hasText: "Used" });
+  const usedBtn = page.locator(".mstrings .chips button", { hasText: "Referenced" });
   await usedBtn.tap();
   const chipBoxes = await Promise.all((await page.locator(".mstrings .chips button").all()).map((b) => b.boundingBox()));
   assert.equal(chipBoxes.length, 4, "All, Used, Indicators, and Origin pill");

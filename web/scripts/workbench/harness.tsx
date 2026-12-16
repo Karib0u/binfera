@@ -5,6 +5,7 @@ import { locOf } from "../../src/workspace/location";
 import type { Analysis, CapaRule, DecompiledFunction } from "../../src/types";
 import { runEngine } from "../../src/engine/run";
 import "../../src/styles.css";
+import "../../src/ui.css";
 
 const noop = () => undefined;
 const root = createRoot(document.getElementById("root")!);

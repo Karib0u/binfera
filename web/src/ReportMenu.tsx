@@ -10,7 +10,7 @@ export default function ReportMenu({ groups, disabled }: { groups: { title: stri
   useMenu(open, setOpen, box, trigger, menu);
   return (
     <div className="dropmenu" ref={box}>
-      <button ref={trigger} className="ghost" aria-haspopup="menu" aria-expanded={open} disabled={disabled} onClick={() => setOpen(!open)} onKeyDown={openOnArrow(open, setOpen)} title="Save a report, or the analysis as tables">Report <span aria-hidden>▾</span></button>
+      <button ref={trigger} className="ghost" aria-haspopup="menu" aria-expanded={open} disabled={disabled} onClick={() => setOpen(!open)} onKeyDown={openOnArrow(open, setOpen)} title="Save a report, or the analysis as tables"><span>Report <span aria-hidden>▾</span></span></button>
       {open && (
         <div className="dropsheet" role="menu" aria-label="Report" ref={menu} onKeyDown={moveInMenu}>
           {groups.map((g) => (
