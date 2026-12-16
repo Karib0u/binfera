@@ -279,12 +279,16 @@ export default function Landing({ onFile, compare, error, resume, link, onRaw, f
               <a href={`${REPO}/releases`} target="_blank" rel="noreferrer">Releases</a>
               <a href={`${REPO}/blob/main/LICENSE`} target="_blank" rel="noreferrer">License</a>
             </div>
+            <div>
+              <h3>From the author</h3>
+              <a className="lp-foot-sister" href="https://rustinel.io" target="_blank" rel="noreferrer"><b>Rustinel</b><small>Open-source EDR</small></a>
+              <a href="https://github.com/Karib0u" target="_blank" rel="noreferrer">Karib0u on GitHub</a>
+            </div>
           </nav>
         </div>
         <div className="lp-foot-bottom">
           <p>Built by <a href="https://github.com/Karib0u" target="_blank" rel="noreferrer">Karib0u</a>, a malware analyst of 10+ years. Decompiler: Ghidra's C++ core. Rules: capa.</p>
-          <BuildVersion />
-          <a className="lp-foot-sister" href="https://rustinel.io" target="_blank" rel="noreferrer">Also by the author: <b>Rustinel</b>, open-source EDR →</a>
+          <BuildVersion short />
         </div>
       </footer>
     </div>
