@@ -709,7 +709,8 @@ html:has(.lp), body:has(.lp) { overflow-x: clip; }
 }
 .lp-menu > :last-child { border-bottom: 0; }
 @media (max-width: 760px) {
-  .lp-nav-links, .lp-nav-right .lp-gh { display: none; }
+  /* On phones the header shows the stars; the desktop download and the links live in the menu. */
+  .lp-nav-links, .lp-nav-right .lp-nav-cta { display: none; }
   .lp-menu-btn { display: grid; }
   .lp-nav-right { gap: 6px; }
 }
