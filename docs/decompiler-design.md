@@ -116,7 +116,7 @@ The Vivisect `/GS` cookie-tail split is skipped: Ghidra keeps the check in its c
 
 `decompile_all` streams the events the CLI prints as NDJSON ([order and fields](cli.md#decompilation-stream)).
 
-- **Retries.** `BatchOptions.retry` takes `RetryPolicy::{Deferred, Skip, Only(Vec<u64>)}`. `BatchOptions.limits` can tighten the ordinary-attempt budget. The native CLI distributes deferred addresses across up to the configured worker count using repeatable `--decompile-retry ADDRESS` arguments. Each retry worker opens the recovery snapshot once.
+- **Retries.** `BatchOptions.retry` takes `RetryPolicy::{Deferred, Skip, Only(Vec<u64>)}`. `BatchOptions.limits` can tighten the ordinary-attempt budget. The native CLI starts a retry worker for each deferred address whenever a worker slot is free, using `--decompile-retry ADDRESS`, so retries overlap ordinary work and run in parallel across free slots. Each retry worker opens the recovery snapshot once.
 - **Names before bodies.** `start.names` announces supplied function names. A resource-limited attempt keeps its assembly, calls, references and name, with `retry_pending: true`; a later record for the same address replaces it.
 - **Resolved APIs.** `start.resolved` maps each global the program fills with `GetProcAddress` and a literal name to the API it holds (the same list the session registers as imports), so the viewer shows those slots and calls like imports.
 - **Consumers.** Python's `decompile_all` passes `names`, `retry_pending`, `settled` and replacement records through. The MCP index keeps the last record per address, including its file offset and updated references, and falls back to inventory names when a record has none. Cached streams without these fields stay readable.
