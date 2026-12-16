@@ -372,11 +372,9 @@ html:has(.lp), body:has(.lp) { overflow-x: clip; }
   .lp-shot { margin-top: 20px; }
   .lp-shot-points { grid-template-columns: minmax(0, 1fr); gap: 20px; margin-top: -16px; }
 }
-}
 @media (max-width: 620px) {
   .lp-shot-frame { border-radius: 10px; }
   .lp-shot-area, .lp-shot-open { display: none; }
-}
 }
 @media (prefers-reduced-motion: reduce) {
   .lp-shot-area, .lp-shot-open, .lp-shot-points li { transition: none; }
