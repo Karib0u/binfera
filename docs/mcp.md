@@ -1,3 +1,7 @@
+---
+description: "Connect Claude Code, Codex or any MCP agent to Binfera's local Model Context Protocol server to open binaries, read decompiled code and save names and comments."
+---
+
 # Connect an AI agent (MCP)
 
 `binfera mcp` is a local [Model Context Protocol](https://modelcontextprotocol.io) server. It lets an agent such as Claude Code, Codex, OpenCode or Pi open binaries, read decompiled code, and save names, comments and reports. It runs over stdio: no port, no daemon, no account.

@@ -1,3 +1,7 @@
+---
+description: "Answers about Binfera: whether files are uploaded or run, how it relates to capa and Ghidra, which files it reads, antivirus warnings, notes storage and licence."
+---
+
 # FAQ
 
 ## Is my file uploaded anywhere?

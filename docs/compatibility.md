@@ -1,3 +1,7 @@
+---
+description: "How Binfera's capa rule matching compares with Python capa 10.0.0: supported inputs, pinned rule versions, measured parity and function recovery differences."
+---
+
 # Compatibility
 
 Binfera runs the pinned capa rules. Python capa 10.0.0 is the behavioral reference for the inputs listed below. The [pins](https://github.com/Karib0u/binfera/blob/main/PINNED.md) identify the rule and reference versions. Published parity results measure agreement on rule names and match addresses for a specific corpus and build. Function coverage can differ even when those matches agree.

@@ -1,3 +1,7 @@
+---
+description: "How Binfera's embedded Ghidra decompiler is put together: boundaries, sessions, request pipeline, function discovery, names, types and prototype packs."
+---
+
 # Decompiler design
 
 How the embedded decompiler is put together, for contributors. What it supports is on [Decompiler](decompiler.md).

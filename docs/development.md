@@ -1,3 +1,7 @@
+---
+description: "Build, test and release Binfera from source: setup, feedback loops, checks, codebase rules and optional native decompiler checks."
+---
+
 # Development
 
 ## Setup

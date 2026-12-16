@@ -1,3 +1,7 @@
+---
+description: "Install the Binfera desktop app or command-line tool on Windows, macOS or Linux, build it from source, or use it with no install at binfera.io in your browser."
+---
+
 # Installation
 
 Binfera needs no installation to try: [binfera.io](https://binfera.io) runs the whole engine in your browser. Install it when you want the desktop app, the command line, or an AI agent connection.

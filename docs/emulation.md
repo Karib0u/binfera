@@ -1,3 +1,7 @@
+---
+description: "Emulate one function of a binary with the arguments you choose and see what it returns, writes and calls, without running sample instructions on your CPU."
+---
+
 # Emulate a function
 
 Run a single function with the arguments you choose and see what it returns, writes and calls. Emulation interprets the code in a private copy of the image: sample instructions never run on your CPU, and imports are stubs that return fixed values.
