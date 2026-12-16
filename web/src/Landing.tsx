@@ -64,7 +64,29 @@ export default function Landing({ onFile, compare, error, resume, link, onRaw, f
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => window.removeEventListener("scroll", onScroll);
   }, []);
+  // Once the hero's file box has scrolled away, the header's button takes over its job.
+  const [heroGone, setHeroGone] = useState(false);
+  useEffect(() => {
+    const box = document.querySelector(".lp-hero-work");
+    if (!box || typeof IntersectionObserver !== "function") return;
+    const io = new IntersectionObserver(([e]) => setHeroGone(!e.isIntersecting && e.boundingClientRect.top < 0));
+    io.observe(box);
+    return () => io.disconnect();
+  }, []);
+  const chooseFile = () => { setComparing(false); if (desktop) void pickNative(); else fileInput.current?.click(); };
+  // The phone menu: closes on a pick, on Escape, and when the page grows wide again.
+  const [menu, setMenu] = useState(false);
+  useEffect(() => {
+    if (!menu) return;
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") setMenu(false); };
+    const wide = matchMedia("(min-width: 761px)");
+    const resize = () => { if (wide.matches) setMenu(false); };
+    window.addEventListener("keydown", key);
+    wide.addEventListener("change", resize);
+    return () => { window.removeEventListener("keydown", key); wide.removeEventListener("change", resize); };
+  }, [menu]);
   const goTo = (...ids: string[]) => {
+    setMenu(false);
     const el = ids.map((id) => document.getElementById(id)).find(Boolean);
     (el?.closest("section") ?? el)?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   };
@@ -134,21 +156,43 @@ export default function Landing({ onFile, compare, error, resume, link, onRaw, f
       onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setAim(null); }}
       onDrop={drop}
     >
-      <header className={"lp-nav" + (scrolled ? " is-scrolled" : "")}>
-        <div className="brand sm"><Wordmark /></div>
-        <nav aria-label="Main">
+      <header className={"lp-nav" + (scrolled || menu ? " is-scrolled" : "")}>
+        <div className="lp-nav-left">
+          <div className="brand sm"><Wordmark /></div>
+          {!desktop && (
+            <nav className="lp-nav-links" aria-label="Main">
+              <button type="button" className="lp-navlink" onClick={() => goTo("lp-pick-title", "lp-example-title")}>Samples</button>
+              <button type="button" className="lp-navlink" onClick={() => goTo("lp-features")}>Features</button>
+              <a className="lp-navlink" href="https://docs.binfera.io/">Docs</a>
+            </nav>
+          )}
+        </div>
+        <div className="lp-nav-right">
           {resume && (
             <button type="button" className="lp-resume" onClick={resume.go} title={resume.detail}>
               <span>Back to {resume.name}</span> <span aria-hidden>→</span>
             </button>
           )}
-          {!desktop && <button type="button" className="lp-navlink" onClick={() => goTo("lp-pick-title", "lp-example-title")}>Samples</button>}
-          {!desktop && <button type="button" className="lp-navlink" onClick={() => goTo("lp-features")}>Features</button>}
-          {!desktop && <a className="lp-navlink" href="https://docs.binfera.io/">Docs</a>}
           <GitHubStars repo={REPO} />
           <ThemeToggle />
-          {!desktop && <a className="lp-nav-cta" href={`${REPO}/releases`} target="_blank" rel="noreferrer">Download</a>}
-        </nav>
+          {!desktop && (heroGone
+            ? <button type="button" className="lp-nav-cta is-primary" onClick={chooseFile}>Choose a file</button>
+            : <a className="lp-nav-cta" href={`${REPO}/releases`} target="_blank" rel="noreferrer">Download</a>)}
+          {!desktop && (
+            <button type="button" className="lp-menu-btn" aria-expanded={menu} aria-controls="lp-menu" aria-label={menu ? "Close menu" : "Open menu"} onClick={() => setMenu(!menu)}>
+              <svg viewBox="0 0 24 24" aria-hidden>{menu ? <path d="M6 6l12 12M18 6 6 18" /> : <path d="M4 8h16M4 16h16" />}</svg>
+            </button>
+          )}
+        </div>
+        {menu && (
+          <div className="lp-menu" id="lp-menu">
+            <button type="button" onClick={() => goTo("lp-pick-title", "lp-example-title")}>Samples</button>
+            <button type="button" onClick={() => goTo("lp-features")}>Features</button>
+            <a href="https://docs.binfera.io/">Docs</a>
+            <a href={REPO} target="_blank" rel="noreferrer">GitHub</a>
+            <a href={`${REPO}/releases`} target="_blank" rel="noreferrer">Download the desktop app</a>
+          </div>
+        )}
       </header>
 
       <main>
