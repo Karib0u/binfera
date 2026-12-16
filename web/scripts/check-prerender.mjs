@@ -32,7 +32,10 @@ try {
     ["Quickstart", "https://docs.binfera.io/getting-started/"],
     ["FAQ", "https://docs.binfera.io/faq/"],
   ]) {
-    assert.equal(await staticPage.getByRole("link", { name, exact: true }).getAttribute("href"), href);
+    // The header and the footer can both carry a link; each one must point at the docs.
+    const links = await staticPage.getByRole("link", { name, exact: true }).all();
+    assert.ok(links.length > 0, `${name} link`);
+    for (const link of links) assert.equal(await link.getAttribute("href"), href, name);
   }
   await staticContext.close();
 

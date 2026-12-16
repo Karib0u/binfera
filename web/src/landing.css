@@ -326,6 +326,8 @@ html:has(.lp), body:has(.lp) { overflow-x: clip; }
   transform: scale(var(--s, 0)); transform-origin: 0 0;
 }
 .lp-live .app { height: 100%; }
+/* The overview's file title (an <h1> in the app), drawn as the app draws it. */
+.lp-live .ov .identity .lp-live-title { min-width: 0; margin: 0; font-size: clamp(24px, 2.5cqi, 32px); font-weight: 500; line-height: 1.25; letter-spacing: -.035em; overflow-wrap: anywhere; }
 .lp-live .pane, .lp-live .main-col, .lp-live .body { overflow: hidden !important; scrollbar-width: none; }
 .lp-live .fm-cell { background: color-mix(in srgb, var(--section-color) 70%, var(--soft)); }
 .lp-live .fm-cell.section-none { background: var(--soft); }

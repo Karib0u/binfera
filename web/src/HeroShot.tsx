@@ -13,7 +13,8 @@ const APP_WIDTH = 1440;
 /** How much of the app's height the frame shows before the fade. */
 const APP_HEIGHT = 780;
 
-const HTML = OVERVIEW_HTML.replace("@@FM@@", FILE_MAP.runs.split(",").map((run) => {
+// The copy's file title is drawn, not a heading: the page keeps one <h1>, the hero's own.
+const HTML = OVERVIEW_HTML.replace("<h1>", '<div class="lp-live-title">').replace("</h1>", "</div>").replace("@@FM@@", FILE_MAP.runs.split(",").map((run) => {
   const [kind, n] = run.split(":");
   return Array.from({ length: Number(n) }, (_, i) => `<i class="fm-cell section-${kind}${i ? "" : " seg"}"></i>`).join("");
 }).join(""));
