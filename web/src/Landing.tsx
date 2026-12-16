@@ -56,6 +56,18 @@ export default function Landing({ onFile, compare, error, resume, link, onRaw, f
   const [loading, setLoading] = useState<string | null>(null);
   const [samples, setSamples] = useState<DemoSample[]>([]);
   const fileInput = useRef<HTMLInputElement>(null);
+  // The header is clear over the hero and turns frosted once the page moves under it.
+  const [scrolled, setScrolled] = useState(false);
+  useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > 8);
+    onScroll();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+  const goTo = (...ids: string[]) => {
+    const el = ids.map((id) => document.getElementById(id)).find(Boolean);
+    (el?.closest("section") ?? el)?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  };
   useEffect(() => { listDemos().then(setSamples); }, []);
 
   const attempt = async (id: string, work: () => Promise<void>) => {
@@ -122,7 +134,7 @@ export default function Landing({ onFile, compare, error, resume, link, onRaw, f
       onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setAim(null); }}
       onDrop={drop}
     >
-      <header className="lp-nav">
+      <header className={"lp-nav" + (scrolled ? " is-scrolled" : "")}>
         <div className="brand sm"><Wordmark /></div>
         <nav aria-label="Main">
           {resume && (
@@ -130,11 +142,12 @@ export default function Landing({ onFile, compare, error, resume, link, onRaw, f
               <span>Back to {resume.name}</span> <span aria-hidden>→</span>
             </button>
           )}
-          {!desktop && <button type="button" className="lp-navlink" onClick={() => document.getElementById("lp-features")?.scrollIntoView({ behavior: "smooth" })}>Features</button>}
+          {!desktop && <button type="button" className="lp-navlink" onClick={() => goTo("lp-pick-title", "lp-example-title")}>Samples</button>}
+          {!desktop && <button type="button" className="lp-navlink" onClick={() => goTo("lp-features")}>Features</button>}
           {!desktop && <a className="lp-navlink" href="https://docs.binfera.io/">Docs</a>}
-          {!desktop && <a className="lp-navlink" href={`${REPO}/releases`} target="_blank" rel="noreferrer">Download</a>}
           <GitHubStars repo={REPO} />
           <ThemeToggle />
+          {!desktop && <a className="lp-nav-cta" href={`${REPO}/releases`} target="_blank" rel="noreferrer">Download</a>}
         </nav>
       </header>
 
