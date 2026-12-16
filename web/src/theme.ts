@@ -14,7 +14,7 @@ export function applyTheme(theme: Theme | null) {
   const root = document.documentElement;
   if (theme) root.dataset.theme = theme; else delete root.dataset.theme;
   const color = getComputedStyle(root).getPropertyValue("--panel").trim();
-  document.querySelectorAll('meta[name="theme-color"]').forEach((m) => m.setAttribute("content", color || (theme === "dark" ? "#141211" : "#fafaf9")));
+  document.querySelectorAll('meta[name="theme-color"]').forEach((m) => m.setAttribute("content", color || (theme === "dark" ? "#131317" : "#fafafa")));
   window.dispatchEvent(new Event("binfera-theme"));
 }
 
