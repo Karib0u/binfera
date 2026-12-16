@@ -1,3 +1,7 @@
+---
+description: "Compare two binaries with binfera diff or in the web app: changed capabilities, functions and file contents between two builds, down to the instruction."
+---
+
 # Comparing binaries
 
 `binfera diff` says what changed between two binaries: capabilities, functions and file contents. The web app offers the same comparison under **Compare two files**.

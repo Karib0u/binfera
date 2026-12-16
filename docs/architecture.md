@@ -1,3 +1,7 @@
+---
+description: "How Binfera is built: one Rust analysis library behind a CLI, an MCP server, Python bindings and a browser and desktop workbench running as WebAssembly."
+---
+
 # Architecture
 
 One Rust library does the analysis. Everything else is a front end over it: a CLI, an MCP server, Python bindings, and a browser and desktop workbench that runs the CLI as WebAssembly.

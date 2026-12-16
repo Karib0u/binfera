@@ -89,7 +89,7 @@ export default function LandingTour() {
             <div><span>Ghidra headless</span><i style={{ width: "100%" }} /></div>
             <div className="is-us"><span>binfera</span><i style={{ width: `${100 / 55}%` }} /></div>
           </div>
-          <p>The median against Ghidra's headless analyzer, on PE, ELF and Mach-O files. <a href={`${REPO}/blob/main/docs/benchmarks.md`} target="_blank" rel="noreferrer">Caveats</a></p>
+          <p>The median against Ghidra's headless analyzer, on PE, ELF and Mach-O files. <a href="https://docs.binfera.io/benchmarks/" target="_blank" rel="noreferrer">Caveats</a></p>
         </div>
         <div className="lp-card lp-card-formats">
           <span className="lp-card-icon" aria-hidden><svg viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z" /><path d="M14 3v4h4M9 13h6M9 17h4" /></svg></span>

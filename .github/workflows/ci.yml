@@ -551,7 +551,12 @@ jobs:
       # dependencies (and binfera-ghidra's build script with them) were rebuilt for each.
       # Covers the native fixture and resource-limit tests (binfera), the boundary robustness
       # tests (binfera-ghidra) and the CLI and deterministic JSON tests (binfera-cli).
+      # No LTO here: every tests/ file is its own binary, and the release profile's thin LTO
+      # ran a whole-graph pass for each one, which sccache cannot cache. That took the step
+      # from ~5-10 min to 20-60 min. The Windows step below still builds with LTO.
       - name: Native decompiler tests
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "false"
         run: >
           cargo test --release
           -p binfera -p binfera-ghidra -p binfera-cli
