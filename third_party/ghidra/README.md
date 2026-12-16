@@ -36,8 +36,19 @@ x86-32 specifications into binaries embedded in the final library with the XML s
 
 ## Build-directory integration patches
 
-`binfera-ghidra/build.rs` copies only modified translation units to OUT_DIR
-and asserts each original hook occurs exactly once before changing it:
+`binfera-ghidra/build.rs` copies the sources and headers to OUT_DIR, compiles every
+translation unit from that copy (a header change must reach all of them), and asserts
+each original hook occurs exactly once before changing it:
+
+- `rangemap.hh`: `rangemap::erase` merges the sub-ranges on either side of a removed
+  record's last address unless another record ends there or starts right after it,
+  but checked only the first sub-range after it. When that one belonged to a record
+  running through the boundary, a record starting there was stretched back over the
+  removed range. Request-local symbols come and go in the global scope, so a lookup at
+  an address below such a symbol could return it, depending on which functions the
+  session had decompiled before (ntdll printed `CONCAT22(DAT_18016a662,DAT_18016a662)`
+  for `0x18016a660` under `--jobs 8` only). All sub-ranges after the address are checked
+  (test `removing_a_request_symbol_keeps_the_next_symbols_extent`).
 
 - `sleigh.cc`: load the embedded SLA stream instead of opening a runtime file;
   check the request budget before translating an instruction.
