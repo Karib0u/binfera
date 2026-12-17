@@ -29,12 +29,6 @@
 .lp-navlink { color: var(--muted); text-decoration: none; transition: color .15s; }
 .lp-navlink:hover { color: var(--text); }
 /* The project link: GitHub mark, star, count. It stays in the bar at every width. */
-.lp-gh { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 11px; border: 1px solid var(--line); border-radius: var(--lp-ctl); background: var(--panel); color: var(--text); font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums; text-decoration: none; white-space: nowrap; transition: border-color .15s; }
-.lp-gh { margin-right: -16px; } /* sits with the theme toggle, not as a separate link */
-.lp-gh:hover { border-color: var(--muted); }
-.lp-gh svg { flex: none; fill: currentColor; }
-.lp-gh-mark { width: 17px; height: 17px; }
-.lp-gh-star { width: 12px; height: 12px; color: var(--muted); }
 .lp-resume { display: flex; gap: 6px; min-width: 0; padding: 5px 12px; border: 1px solid var(--line); border-radius: 99px; background: var(--panel); font-size: 13px; transition: border-color .15s; }
 .lp-resume span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: min(44vw, 320px); }
 .lp-resume:hover { border-color: var(--muted); }
@@ -182,7 +176,6 @@
   .lp-nav { height: 60px; }
   .lp-nav nav { gap: 10px; }
   .lp-nav nav .lp-navlink { display: none; }
-  .lp-gh { height: 36px; margin-right: 0; padding: 0 10px; }
   .lp-hero { padding-top: 12px; gap: 24px; }
   .lp-lede { font-size: 16.5px; }
   .lp-panel { min-height: 212px; padding: 12px; }
@@ -283,7 +276,6 @@ html:has(.lp), body:has(.lp) { overflow-x: clip; }
 .lp-work { box-shadow: var(--lp-frame-shadow); }
 .lp-cabinet { border-radius: 14px; }
 .lp-stats dt { font: 11px/1.5 var(--mono); }
-.lp-gh { border-radius: 8px; }
 
 @media (max-width: 620px) {
   .lp-pill { margin-bottom: 16px; font-size: 12px; }
@@ -630,7 +622,6 @@ html:has(.lp), body:has(.lp) { overflow-x: clip; }
 .lp-nav::before { opacity: 0; transition: opacity .25s ease; }
 .lp-nav.is-scrolled::before { opacity: 1; }
 .lp-nav nav { gap: 24px; }
-.lp-gh { margin-right: -12px; }
 .lp-nav-cta {
   display: inline-flex; align-items: center; height: 34px; margin-left: 4px; padding: 0 14px; border-radius: 9px;
   background: var(--text); color: var(--bg); font-size: 13.5px; font-weight: 600; text-decoration: none; white-space: nowrap;
@@ -644,14 +635,13 @@ html:has(.lp), body:has(.lp) { overflow-x: clip; }
 @media (max-width: 620px) {
   .lp-nav { height: 60px; }
   .lp-nav nav { gap: 8px; }
-  .lp-gh { margin-right: 0; }
   .lp-nav-cta { height: 34px; padding: 0 12px; }
 }
 @media (prefers-reduced-motion: reduce) { .lp-nav::before { transition: none; } }
 
 /* ── One button system ───────────────────────────────────────────
    Primary: orange, filled, one per block (.lp-cta, .lp-start).
-   Secondary: a hairline outline (.lp-ghost, .lp-nav-cta, .lp-gh, the shot's hint).
+   Secondary: a hairline outline (.lp-ghost, .lp-nav-cta, the shot's hint).
    Everything else is a text link. */
 .lp-start {
   display: inline-flex; align-items: center; justify-content: center; min-height: 42px; padding: 0 20px; border-radius: 10px;
@@ -677,10 +667,12 @@ html:has(.lp), body:has(.lp) { overflow-x: clip; }
 
 /* ── Header layout: links beside the logo, actions on the right, a menu on phones ─── */
 .lp-nav { position: sticky; }
-.lp-nav-left { display: flex; align-items: center; gap: 40px; min-width: 0; }
+/* The logo never shrinks; the right side gives way, and a long "Back to" name is cut, not pushed over the logo. */
+.lp-nav-left { display: flex; flex: none; align-items: center; gap: 40px; }
 .lp-nav-links { display: flex; align-items: center; gap: 26px; font-size: 14px; }
-.lp-nav-right { display: flex; align-items: center; gap: 10px; }
-.lp-nav-right .lp-gh { margin-right: 0; }
+.lp-nav-right { display: flex; align-items: center; justify-content: flex-end; gap: 10px; min-width: 0; }
+.lp-nav-right > * { flex: none; }
+.lp-nav-right > .lp-resume { flex: 0 1 auto; min-width: 0; }
 .lp-nav-cta { transition: background-color .25s, color .25s, box-shadow .25s; }
 .lp-nav-cta.is-primary {
   background: var(--brand); color: var(--on-brand);
@@ -710,8 +702,59 @@ html:has(.lp), body:has(.lp) { overflow-x: clip; }
 .lp-menu > :last-child { border-bottom: 0; }
 @media (max-width: 760px) {
   /* On phones the header shows the stars; the desktop download and the links live in the menu. */
-  .lp-nav-links, .lp-nav-right .lp-nav-cta { display: none; }
+  .lp-nav .lp-nav-links, .lp-nav-right .lp-nav-cta { display: none; }
   .lp-menu-btn { display: grid; }
   .lp-nav-right { gap: 6px; }
+  /* With an analysis to return to, its button takes the stars' place (GitHub stays in the menu). */
+  .lp-nav-right:has(.lp-resume) .lp-gh { display: none; }
+  .lp-resume { height: 34px; align-items: center; padding: 0 12px; }
+  .lp-resume > span:first-child { max-width: none; }
+  .lp-resume-verb { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { .lp-nav-cta.is-primary, .lp-menu { animation: none; } }
+
+
+/* ── Phones (web): straight to the samples ──────────────────────────
+   No Analyze/Compare box and no product shot: the headline leads to the sample
+   picker, retitled "Analyze a sample", with a button for one's own file below it.
+   The desktop app (no .lp-hero-web) keeps its file box at any width. */
+.lp-phone, .lp-own { display: none; }
+@media (max-width: 760px) {
+  .lp-hero-web .lp-work, .lp-hero-web .lp-shot { display: none; }
+  .lp-hero-web { gap: 0; }
+  .lp-hero-web + .lp-section { margin-top: 40px; }
+  .lp:has(.lp-hero-web) .lp-wide { display: none; }
+  .lp:has(.lp-hero-web) .lp-phone { display: inline; }
+  .lp:has(.lp-hero-web) .lp-not-phone { display: none; }
+  .lp-own { display: flex; flex-direction: column; align-items: center; gap: 8px; margin-top: 16px; color: var(--muted); font-size: 13px; text-align: center; }
+  .lp-own .lp-ghost { justify-content: center; align-self: stretch; cursor: pointer; }
+}
+
+/* ── GitHub stars: the same button as rustinel.io's header ───────────
+   Its colours, size and type, in both themes; the star hides below 640px there too. */
+.lp-gh {
+  --gh-fg: #3f3f46; --gh-fg-hover: #18181b; --gh-star: #71717a;
+  --gh-bg: rgb(255 255 255 / .85); --gh-bg-hover: rgb(241 245 249 / .9);
+  --gh-line: rgb(39 39 42 / .8); --gh-line-hover: #a1a1aa;
+  display: inline-flex; flex: none; align-items: center; gap: 6px; height: 36px; padding: 0 8px;
+  border: 1px solid var(--gh-line); border-radius: 8px; background: var(--gh-bg); color: var(--gh-fg);
+  font: 400 12px/16px var(--sans); letter-spacing: normal; text-decoration: none; white-space: nowrap;
+  -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale;
+  transition: color .15s, background-color .15s, border-color .15s;
+}
+.lp-gh:hover { border-color: var(--gh-line-hover); background: var(--gh-bg-hover); color: var(--gh-fg-hover); }
+:root[data-theme="dark"] .lp-gh {
+  --gh-fg: #a1a1aa; --gh-fg-hover: #ffffff; --gh-bg: rgb(24 24 27 / .6); --gh-bg-hover: rgb(39 39 42 / .8); --gh-line-hover: #3f3f46;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .lp-gh {
+    --gh-fg: #a1a1aa; --gh-fg-hover: #ffffff; --gh-bg: rgb(24 24 27 / .6); --gh-bg-hover: rgb(39 39 42 / .8); --gh-line-hover: #3f3f46;
+  }
+}
+.lp-gh svg { flex: none; fill: currentColor; }
+.lp-gh-mark { width: 18px; height: 18px; }
+.lp-gh-star { width: 12px; height: 12px; color: var(--gh-star); }
+@media (max-width: 639px) {
+  .lp-gh { height: 32px; }
+  .lp-gh-star { display: none; }
+}
