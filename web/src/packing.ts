@@ -24,5 +24,17 @@ export function packingSentence(packing: Packing): string {
   }
 }
 
+/** One line for the overview's Findings: what to look at and why. Installers are a note, the rest are to review. */
+export function packingFinding(packing: Packing): { text: string; warn: boolean } {
+  switch (kindOf(packing)) {
+    case "stager_embedded":
+      return { text: `Dense data${packing.location ? ` in ${packing.location}` : ""} may be an embedded payload worth extracting`, warn: true };
+    case "bundler_installer":
+      return { text: `Installer${packing.packer ? ` built with ${packing.packer}` : ""}: the program is in the files it bundles`, warn: false };
+    default:
+      return { text: `${packing.packer ? `Packed with ${packing.packer}` : "Looks packed"}: the code is mostly the unpacker, unpack it first`, warn: true };
+  }
+}
+
 /** Only in-place packing changes how the decompiled code reads; the other kinds stay on the overview. */
 export const packingAffectsCode = (packing: Packing) => kindOf(packing) === "packed_in_place";

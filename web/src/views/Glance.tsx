@@ -50,7 +50,7 @@ export function Glance({ a, functions, caps, indicators, onCode, onData, onIndic
         {a.demo && <p className="fine">{a.demo.note}</p>}
       </div>
       {sha256 && <div className="ov-hash"><Hash key={sha256} name="SHA-256" value={sha256} /></div>}
-      <PackedNotice a={a} />
+      <PackedNotice a={a} inFindings={!!a.image} />
       {children}
       <div className="stats" aria-label="Analysis summary">
         {stat(capaCount, "Capabilities", toCaps)}

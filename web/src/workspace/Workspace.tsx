@@ -987,7 +987,7 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
           <OriginBanner a={a} onFilterOrigin={filterByOrigin} onStrings={showStringsByOrigin} />
         </Glance>
         {/* What needs a look comes first, before the facts and the map. */}
-        {image && !mobile && !!image.details?.anomalies.length && (
+        {image && !mobile && (!!image.details?.anomalies.length || !!a.packed) && (
           <section className="ov-findings-band" aria-label="Findings">
             <FindingsCard a={a} onPick={pickSection} onDetails={() => setSel("file")} />
           </section>)}
@@ -1470,7 +1470,7 @@ function Inner({ a, onNew, onFile, onCompare, onShellcodeChange, onAnalyzeAgain,
               {a.family ? `Pack: ${packsLabel(a)}` : a.familyError ? "Pack error" : "No pack"}
             </button>
           )}
-          {!embedded && <BuildVersion />}
+          {!embedded && <BuildVersion short />}
           <button className="sb-help" onClick={() => setHelp(true)} aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">?</button>
         </span>
       </footer>

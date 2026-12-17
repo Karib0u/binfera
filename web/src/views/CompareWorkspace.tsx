@@ -536,7 +536,7 @@ export default function CompareWorkspace({ c, onReset }: { c: Comparison; onRese
         {pane("b")}
       </div>
 
-      <footer className="statusbar"><BuildVersion /></footer>
+      <footer className="statusbar"><BuildVersion short /></footer>
       {palette !== null && <Palette initial={palette} search={searchAll} onClose={() => setPalette(null)} />}
       {pairing && <Palette initial="" search={pairSearch} placeholder={`Compare this function with one in ${other(pairing.side).toUpperCase()}: name or address`} onClose={() => setPairing(null)} />}
       {help && <Shortcuts extra={[...KEYS, ...CHANGES_KEYS]} onClose={() => setHelp(false)} />}

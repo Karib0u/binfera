@@ -7,6 +7,8 @@ Notable changes to binfera. Format follows [Keep a Changelog](https://keepachang
 ### Changed
 
 - **One look across the web and desktop app.** Buttons, tabs, filters, menus, headings and notices share one set of sizes and styles; the accent marks what you can act on and one colour marks what is selected. Phone and desktop use the same icons and the same names for each view, every menu and the search palette list the same actions under the same names with their shortcuts, and the Overview shows Findings first.
+- **One place for what to look at first.** On the Overview, Findings leads with the packing verdict and points it at the resource that holds the payload, instead of repeating it in a banner and a second finding. Findings is one slim row, the analysis progress is a chip the size of the other toolbar controls, and the status bar shows the short commit.
+- **Phones go straight to the samples.** On binfera.io at phone width, the home page leads with "Analyze a sample" and a button for your own file, a long "Back to" file name no longer covers the logo, and the GitHub button matches rustinel.io's.
 - **Faster whole-file decompiling with workers.** Each worker starts with its largest functions, and a function retried after a resource limit no longer waits for every other function: its retry starts as soon as a worker slot is free, with multiple retries running in parallel across free slots. Retry results can now arrive before `settled`. Files with a retry finished 13% to 26% sooner (`Coreinfo64.exe` 15.8 s to 13.7 s); elsewhere the change was within measurement noise.
 
 ## [1.3.0]
