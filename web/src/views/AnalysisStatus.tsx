@@ -25,9 +25,12 @@ export function TooLarge({ message, whole }: { message: string; whole: boolean }
   );
 }
 
-/** `aboveCode` keeps the banner off function views unless the packing changes what the code means. */
-export function PackedNotice({ a, aboveCode = false }: { a: Analysis; aboveCode?: boolean }) {
-  if (!a.packed || (aboveCode && !packingAffectsCode(a.packed))) return a.fileWarnings?.length ? (
+/**
+ * `aboveCode` keeps the banner off function views unless the packing changes what the code means.
+ * `inFindings`: the overview's Findings already leads with the packing, so only the file warnings remain here.
+ */
+export function PackedNotice({ a, aboveCode = false, inFindings = false }: { a: Analysis; aboveCode?: boolean; inFindings?: boolean }) {
+  if (!a.packed || inFindings || (aboveCode && !packingAffectsCode(a.packed))) return a.fileWarnings?.length ? (
     <details className="warn"><summary>File analysis warnings</summary>
       <ul>{a.fileWarnings.map((warning, i) => <li key={i}>{warning}</li>)}</ul>
     </details>

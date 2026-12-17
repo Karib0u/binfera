@@ -169,8 +169,8 @@ export default function Landing({ onFile, compare, error, resume, link, onRaw, f
         </div>
         <div className="lp-nav-right">
           {resume && (
-            <button type="button" className="lp-resume" onClick={resume.go} title={resume.detail}>
-              <span>Back to {resume.name}</span> <span aria-hidden>→</span>
+            <button type="button" className="lp-resume" onClick={resume.go} title={`Back to ${resume.name} · ${resume.detail}`} aria-label={`Back to ${resume.name}`}>
+              <span><span className="lp-resume-verb">Back to </span>{resume.name}</span> <span aria-hidden>→</span>
             </button>
           )}
           <GitHubStars repo={REPO} />
@@ -292,7 +292,15 @@ export default function Landing({ onFile, compare, error, resume, link, onRaw, f
             </div>
           </section>
         ) : (
-          <LandingSamples samples={samples} loading={loading} onSample={trySample} onHarmless={tryHarmless} />
+          <LandingSamples samples={samples} loading={loading} onSample={trySample} onHarmless={tryHarmless} own={!desktop && (
+            <p className="lp-own">
+              <label className="lp-ghost">
+                <input className="sr-only" type="file" onChange={(e) => { const f = e.target.files?.[0]; if (f) onFile(f); e.target.value = ""; }} />
+                Open your own file
+              </label>
+              <span>The file stays on this device.</span>
+            </p>
+          )} />
         )}
 
         {!desktop && <LandingTour />}
@@ -318,8 +326,8 @@ export default function Landing({ onFile, compare, error, resume, link, onRaw, f
           <nav className="lp-foot-cols" aria-label="Footer">
             <div>
               <h3>Product</h3>
-              <button type="button" onClick={() => { setComparing(false); scrollTo({ top: 0, behavior: "smooth" }); }}>Analyze a file</button>
-              <button type="button" onClick={() => { setComparing(true); scrollTo({ top: 0, behavior: "smooth" }); }}>Compare two files</button>
+              <button type="button" className="lp-not-phone" onClick={() => { setComparing(false); scrollTo({ top: 0, behavior: "smooth" }); }}>Analyze a file</button>
+              <button type="button" className="lp-not-phone" onClick={() => { setComparing(true); scrollTo({ top: 0, behavior: "smooth" }); }}>Compare two files</button>
               <a href={`${REPO}/releases`} target="_blank" rel="noreferrer">Desktop app</a>
               {!desktop && <a href="https://docs.binfera.io/">Docs</a>}
             </div>

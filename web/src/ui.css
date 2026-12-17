@@ -248,3 +248,60 @@ h2, .eyebrow, .rail-sec h3, .hex-secs h3, .hex-main h3, .palette-sec, .keys h3, 
 /* Phone function tabs: each keeps its label's width; the row scrolls sideways. */
 .cockpit.m .m-seg { overflow-x: auto; scrollbar-width: none; }
 .cockpit.m .m-seg button { flex: none; min-width: 0; padding: 0 12px; }
+
+
+/* ── Top bar: one 48px row of 32px controls ──────────────────────────
+   The run status is a chip like the others: sized to its text, a small spinner while it works,
+   the progress as a hairline along its bottom edge. */
+.topbar { min-height: 48px; padding-block: 8px; }
+.run-pill-wrap { flex: 0 1 auto; min-width: 0; }
+.run-pill {
+  gap: 8px; width: auto; max-width: 300px; height: var(--control-md); padding: 0 12px 0 10px;
+  border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel);
+  font: 500 var(--text-sm)/1 var(--sans); color: var(--text);
+  transition: border-color .15s, background-color .15s;
+}
+.run-pill:hover, .run-pill[aria-expanded="true"] { border-color: color-mix(in srgb, var(--muted) 45%, var(--line)); background: var(--hover); }
+.run-pill::before {
+  content: ""; flex: none; width: 10px; height: 10px; border-radius: 50%;
+  border: 1.5px solid color-mix(in srgb, var(--ui-accent) 25%, transparent); border-top-color: var(--ui-accent);
+  animation: run-spin .8s linear infinite;
+}
+.run-pill-wrap.leaving .run-pill::before { border-color: var(--c-str); animation: none; }
+.run-track { left: 6px; right: 6px; height: 2px; border-radius: 2px; background: color-mix(in srgb, var(--ui-accent) 12%, transparent); }
+.run-track i { border-radius: inherit; }
+@keyframes run-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .run-pill::before { animation: none; } }
+.run-pop { left: auto; right: 0; min-width: 300px; padding: 8px 12px 10px; }
+
+/* ── Findings: one slim callout, not a card ─────────────────────────
+   Label on the left, a line per finding with its address inline, the way on to the details at the right. */
+.ov-findings-band {
+  margin-top: 16px; padding: 10px 14px;
+  border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--panel);
+}
+.ov-findings-band:has(.ov-review) {
+  border-color: color-mix(in srgb, var(--warn) 30%, var(--line));
+  background: color-mix(in srgb, var(--warn) 5%, var(--panel));
+}
+.ov-findings-band .ov-card { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 6px 18px; }
+.ov .ov-findings-band .ov-card > header { flex-wrap: nowrap; align-items: center; justify-content: flex-start; gap: 8px; margin: 0; }
+.ov-findings-band .ov-card h2 { font-size: var(--text-sm); font-weight: 600; }
+.ov-findings-band .ov-card > header > span {
+  padding: 2px 7px; border-radius: var(--radius-pill); background: var(--soft); font-size: var(--text-xs); font-weight: 500; white-space: nowrap;
+}
+.ov-findings-band .ov-card > header .ov-review { background: color-mix(in srgb, var(--warn) 14%, transparent); }
+.ov-findings-band .ov-findings { display: flex; flex-direction: column; gap: 2px; }
+.ov-findings-band .ov-findings li { align-items: center; min-width: 0; }
+.ov-findings-band .ov-findings p, .ov-findings-band .ov-findings button {
+  overflow: hidden; font-size: var(--text-md); line-height: 1.5; text-overflow: ellipsis; white-space: nowrap; text-align: left;
+}
+.ov-findings-band .ov-findings code { display: inline; margin: 0 0 0 10px; }
+.ov-findings small { display: block; margin-top: 2px; color: var(--muted); font-size: var(--text-xs); }
+.ov-findings-band .ov-findings small { display: inline; margin: 0 0 0 10px; font-size: var(--text-sm); }
+.ov-findings-band .ov-no-findings { margin: 0; color: var(--muted); font-size: var(--text-md); }
+.ov-findings-band .ov-card-link { margin: 0; min-height: 0; white-space: nowrap; }
+@media (max-width: 1100px) {
+  .ov-findings-band .ov-card { grid-template-columns: minmax(0, 1fr) auto; }
+  .ov-findings-band .ov-findings { grid-column: 1 / -1; grid-row: 2; }
+}

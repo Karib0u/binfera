@@ -66,11 +66,13 @@ function MysterySprite() {
 }
 
 /** The character select: pick a sample on the roster, read what it is, open it. */
-export default function LandingSamples({ samples, loading, onSample, onHarmless }: {
+export default function LandingSamples({ samples, loading, onSample, onHarmless, own }: {
   samples: DemoSample[];
   loading: string | null;
   onSample: (s: DemoSample) => void;
   onHarmless: () => void;
+  /** Phones: the way to open one's own file, since the hero's file box is hidden there. */
+  own?: React.ReactNode;
 }) {
   const [current, setCurrent] = useState(0);
   const [rolling, setRolling] = useState<number | null>(null);
@@ -82,10 +84,14 @@ export default function LandingSamples({ samples, loading, onSample, onHarmless 
   if (!samples.length) return (
     <section className="lp-section">
       <div className="lp-head">
-        <h2>No file? Try a <span className="lp-o">harmless demo</span>.</h2>
+        <h2>
+          <span className="lp-wide">No file? Try a <span className="lp-o">harmless demo</span>.</span>
+          <span className="lp-phone">Analyze a <span className="lp-o">demo</span>.</span>
+        </h2>
         <p>A small program bundled with Binfera.</p>
       </div>
       <button type="button" className="lp-cta" onClick={onHarmless} disabled={loading !== null}>{loading === "harmless" ? "Loading…" : "Open the demo →"}</button>
+      {own}
     </section>
   );
 
@@ -145,7 +151,10 @@ export default function LandingSamples({ samples, loading, onSample, onHarmless 
   return (
     <section className="lp-section" aria-labelledby="lp-pick-title">
       <div className="lp-head">
-        <h2 id="lp-pick-title">No file? Choose your <span className="lp-o">malware</span>.</h2>
+        <h2 id="lp-pick-title">
+          <span className="lp-wide">No file? Choose your <span className="lp-o">malware</span>.</span>
+          <span className="lp-phone">Analyze a <span className="lp-o">sample</span>.</span>
+        </h2>
         <p>Real samples, stored encoded and only read, never run. The puffin is harmless.</p>
       </div>
       <div className="lp-cabinet lp-select">
@@ -181,6 +190,7 @@ export default function LandingSamples({ samples, loading, onSample, onHarmless 
           </div>
         </div>
       </div>
+      {own}
     </section>
   );
 }
