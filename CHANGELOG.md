@@ -4,14 +4,7 @@ Notable changes to binfera. Format follows [Keep a Changelog](https://keepachang
 
 ## [Unreleased]
 
-### Changed
-
-- **One look across the web and desktop app.** Buttons, tabs, filters, menus, headings and notices share one set of sizes and styles; the accent marks what you can act on and one colour marks what is selected. Phone and desktop use the same icons and the same names for each view, every menu and the search palette list the same actions under the same names with their shortcuts, and the Overview shows Findings first.
-- **One place for what to look at first.** On the Overview, Findings leads with the packing verdict and points it at the resource that holds the payload, instead of repeating it in a banner and a second finding. Findings is one slim row, the analysis progress is a chip the size of the other toolbar controls, and the status bar shows the short commit.
-- **Phones go straight to the samples.** On binfera.io at phone width, the home page leads with "Analyze a sample" and a button for your own file, a long "Back to" file name no longer covers the logo, and the GitHub button matches rustinel.io's.
-- **Faster whole-file decompiling with workers.** Each worker starts with its largest functions, and a function retried after a resource limit no longer waits for every other function: its retry starts as soon as a worker slot is free, with multiple retries running in parallel across free slots. Retry results can now arrive before `settled`. Files with a retry finished 13% to 26% sooner (`Coreinfo64.exe` 15.8 s to 13.7 s); elsewhere the change was within measurement noise.
-
-## [1.3.0]
+## [1.3.0] - 2026-12-17
 
 ### Added
 
@@ -29,7 +22,15 @@ Notable changes to binfera. Format follows [Keep a Changelog](https://keepachang
 - **Larger executable.** The command-line executable is about 45 MB larger, because it now carries precompiled FLIRT signature indexes (about 80 MB to 125 MB in a macOS arm64 build).
 - **Analysis progress you can see and trust.** The browser and desktop toolbars show what is running and how far along it is, and open onto each step; it is the one place progress shows. The bar follows time rather than fixed stage shares: it waits until it can measure, follows each decompiler worker's pace by function size, and fills when the run ends. Mobile shows the same estimate. The search box stays centred while the status comes and goes.
 - **`--progress`.** The CLI reports recovery, capability extraction and matching progress on stderr, and `--decompile-all` records carry function sizes (`weights`) and each shard's share (`shard_weight`). [CLI guide](docs/cli.md#useful-flags)
-- **Calmer workspace.** The family verdict, triage reasons, resolved API hashes and packing notices fit the existing layout. The banner above decompiled code now appears only for in-place packing; an embedded payload is a single muted line on the overview.
+- **Calmer workspace.** The family verdict, triage reasons, resolved API hashes and packing notices fit the existing layout. The banner above decompiled code now appears only for in-place packing.
+- **Faster whole-file decompiling with workers.** Each worker starts with its largest functions, and a function retried after a resource limit no longer waits for every other function: its retry starts as soon as a worker slot is free, with multiple retries running in parallel across free slots. Retry results can now arrive before `settled`. Files with a retry finished 13% to 26% sooner (`Coreinfo64.exe` 15.8 s to 13.7 s); elsewhere the change was within measurement noise.
+- **Faster native builds.** Release executables use thin link-time optimisation and the mimalloc allocator. A capability run on a small Go binary went from 0.78 s to 0.70 s on macOS arm64; rule parsing and matching gained most.
+- **Embedded rules load from memory.** Standalone executables parse their bundled capa rules in memory instead of first writing about 1,057 files to the data directory, so antivirus scanners have nothing to lock and nothing is left on disk.
+- **Less overhead on Windows and in VMs.** `--progress` no longer takes a lock and reads the clock for every function. `--decompile-all` workers read the input where it is instead of copying it to the temp directory, detect packing once, and buffer their output. The MCP server buffers its JSON files.
+- **Windows data in LocalAppData.** Projects, the cache and retained samples live in `%LOCALAPPDATA%\binfera` rather than the roaming profile. An existing database in `%APPDATA%\binfera` is still used.
+- **One look across the web and desktop app.** Buttons, tabs, filters, menus, headings and notices share one set of sizes and styles; the accent marks what you can act on and one colour marks what is selected. Phone and desktop use the same icons and the same names for each view, every menu and the search palette list the same actions under the same names with their shortcuts, and the Overview shows Findings first.
+- **One place for what to look at first.** On the Overview, Findings leads with the packing verdict and points it at the resource that holds the payload, instead of repeating it in a banner and a second finding. Findings is one slim row, the analysis progress is a chip the size of the other toolbar controls, and the status bar shows the short commit.
+- **Phones go straight to the samples.** On binfera.io at phone width, the home page leads with "Analyze a sample" and a button for your own file, a long "Back to" file name no longer covers the logo, and the GitHub button matches rustinel.io's.
 
 ### Fixed
 
@@ -37,6 +38,15 @@ Notable changes to binfera. Format follows [Keep a Changelog](https://keepachang
 - **MIPS recovery.** Every MIPS function was treated as never returning, because the delay slot after `jr $ra` hid the return, so recovery cut each one short at its first call and lost about two thirds of the instructions.
 - **x86 and x64 padding.** Native recovery stops at 16 or more zero bytes instead of decoding the padding as code.
 - **Desktop layout.** The status bar stays in view, and the Agent transcript scrolls on its own as messages arrive.
+- **Decompiled output no longer depends on request order.** `--decompile-all` could print different pseudocode for a few functions with `--jobs 1` than with the default worker pool (seen in `ntdll.dll`). The cause was Ghidra's range map merging sub-ranges it should have kept apart; binfera patches it at build time and leaves the pinned sources unchanged.
+- **Windows executables run without the Visual C++ runtime.** The release `binfera.exe` and the desktop app's engine link the C runtime statically, so they start on machines without `VCRUNTIME140.dll`.
+- **Windows stack, console windows and Explorer.** Windows builds get a 16 MiB main-thread stack instead of 1 MiB, so deeply nested decompiler and demangler work no longer overflows. Worker processes no longer flash console windows, and Show in Explorer works for stored paths.
+- **Windows file locking.** Two processes retaining the same sample, or writing API-hash pack stamps, no longer fail with access-denied or sharing errors, and cache files are no longer reopened for writing on every lookup.
+- **MCP timeouts end the whole job.** A timed-out `--decompile-all` job no longer leaves its shard workers and temporary directories behind.
+
+### Security
+
+- `serde_json` 1.0.157 for RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659, and `serde` 1.0.230 in place of the yanked 1.0.229.
 
 ## [1.2.0]
 
